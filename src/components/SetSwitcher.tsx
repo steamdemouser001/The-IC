@@ -1,13 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import type { StorageSet } from '../types';
-import { CheckIcon, ChevronDownIcon, EditIcon, PlusIcon, SetsIcon } from './Icons';
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  EditIcon,
+  PlusIcon,
+  SetsIcon,
+} from './Icons';
 
 interface SetSwitcherProps {
   sets: StorageSet[];
   currentSetId: number | null;
   counts: Record<number, number>;
   disabled?: boolean;
+  moving?: boolean;
   onSwitch: (setId: number) => void;
+  onMove: (setId: number, direction: 'up' | 'down') => void;
   onCreate: () => void;
   onRename: () => void;
 }
@@ -17,7 +26,9 @@ export function SetSwitcher({
   currentSetId,
   counts,
   disabled = false,
+  moving = false,
   onSwitch,
+  onMove,
   onCreate,
   onRename,
 }: SetSwitcherProps) {
@@ -56,7 +67,7 @@ export function SetSwitcher({
         type="button"
         className="set-trigger"
         disabled={disabled}
-        aria-haspopup="listbox"
+        aria-haspopup="true"
         aria-expanded={open}
         aria-label={current ? `当前存储集：${current.name}，点击切换` : '切换存储集'}
         onClick={() => setOpen((value) => !value)}
@@ -75,20 +86,22 @@ export function SetSwitcher({
         <div className="set-menu">
           <div className="set-menu-head">
             <span>存储集</span>
-            <span className="set-menu-count">{sets.length} 个</span>
+            <span className="set-menu-count">{sets.length} 个 · 可调顺序</span>
           </div>
 
-          <ul className="set-list" role="listbox" aria-label="选择存储集">
-            {sets.map((set) => {
+          <ul className="set-list" aria-label="存储集列表">
+            {sets.map((set, index) => {
               const active = set.id === currentSetId;
               const occupied = counts[set.id] ?? set.occupied ?? 0;
+              const atTop = index === 0;
+              const atBottom = index === sets.length - 1;
               return (
-                <li key={set.id}>
+                <li key={set.id} className={`set-row${active ? ' is-active' : ''}`}>
                   <button
                     type="button"
-                    role="option"
-                    aria-selected={active}
-                    className={`set-item${active ? ' is-active' : ''}`}
+                    className="set-item"
+                    aria-current={active ? 'true' : undefined}
+                    title={`切换到存储集「${set.name}」`}
                     onClick={() => {
                       onSwitch(set.id);
                       setOpen(false);
@@ -106,6 +119,28 @@ export function SetSwitcher({
                       <span>/100</span>
                     </span>
                   </button>
+                  <span className="set-move" role="group" aria-label={`调整「${set.name}」的顺序`}>
+                    <button
+                      type="button"
+                      className="set-move-btn"
+                      disabled={moving || atTop}
+                      aria-label={`上移存储集「${set.name}」`}
+                      title={atTop ? '已在最前' : `上移「${set.name}」`}
+                      onClick={() => onMove(set.id, 'up')}
+                    >
+                      <ChevronUpIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="set-move-btn"
+                      disabled={moving || atBottom}
+                      aria-label={`下移存储集「${set.name}」`}
+                      title={atBottom ? '已在最后' : `下移「${set.name}」`}
+                      onClick={() => onMove(set.id, 'down')}
+                    >
+                      <ChevronDownIcon size={14} />
+                    </button>
+                  </span>
                 </li>
               );
             })}

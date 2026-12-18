@@ -9,11 +9,16 @@ import {
   createSlot,
   deleteSet,
   deleteSlot,
+  getBootstrapData,
+  getHistoryState,
   getSet,
   getSlot,
   listActivity,
   listSets,
   listSlots,
+  moveSet,
+  redoLast,
+  undoLast,
   updateSet,
   updateSlot,
   dbPath,
@@ -92,28 +97,51 @@ app.get('/api/sets', (_req, res) => {
   res.json({ sets: listSets() });
 });
 
-// 一次性返回所有存储集与仓位，供前端做离线式即时切换、跨集搜索与编辑。
+// 一次性返回所有存储集、仓位与可撤销状态，供前端做即时切换、跨集搜索与编辑。
 app.get('/api/bootstrap', (_req, res) => {
-  const sets = listSets();
-  const slotsBySet = {};
-  for (const set of sets) {
-    slotsBySet[String(set.id)] = listSlots(set.id).slots;
-  }
-  res.json({ sets, slotsBySet });
+  res.json(getBootstrapData());
 });
 
 app.post('/api/sets', (req, res) => {
-  res.status(201).json({ set: createSet(req.body ?? {}) });
+  res.status(201).json({
+    set: createSet(req.body ?? {}),
+    history: getHistoryState(),
+  });
 });
 
 app.patch('/api/sets/:setId', (req, res) => {
   const setId = parseSetId(req.params.setId);
-  res.json({ set: updateSet(setId, req.body ?? {}) });
+  res.json({
+    set: updateSet(setId, req.body ?? {}),
+    history: getHistoryState(),
+  });
 });
 
 app.delete('/api/sets/:setId', (req, res) => {
   const setId = parseSetId(req.params.setId);
-  res.json({ removed: deleteSet(setId) });
+  res.json({
+    removed: deleteSet(setId),
+    history: getHistoryState(),
+  });
+});
+
+app.post('/api/sets/:setId/move', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const direction = req.body?.direction;
+  if (direction !== 'up' && direction !== 'down') {
+    throw new HttpError(400, '移动方向只能是 up 或 down', { field: 'direction' });
+  }
+  res.json({ sets: moveSet(setId, direction), history: getHistoryState() });
+});
+
+/* --------------------------- 操作撤销 / 重做 --------------------------- */
+
+app.post('/api/undo', (_req, res) => {
+  res.json(undoLast());
+});
+
+app.post('/api/redo', (_req, res) => {
+  res.json(redoLast());
 });
 
 /* ------------------------------- 仓位 ------------------------------- */
@@ -132,19 +160,28 @@ app.get('/api/sets/:setId/slots/:position', (req, res) => {
 app.post('/api/sets/:setId/slots/:position', (req, res) => {
   const setId = parseSetId(req.params.setId);
   const position = parsePosition(req.params.position);
-  res.status(201).json({ slot: createSlot(setId, position, req.body ?? {}) });
+  res.status(201).json({
+    slot: createSlot(setId, position, req.body ?? {}),
+    history: getHistoryState(),
+  });
 });
 
 app.put('/api/sets/:setId/slots/:position', (req, res) => {
   const setId = parseSetId(req.params.setId);
   const position = parsePosition(req.params.position);
-  res.json({ slot: updateSlot(setId, position, req.body ?? {}) });
+  res.json({
+    slot: updateSlot(setId, position, req.body ?? {}),
+    history: getHistoryState(),
+  });
 });
 
 app.delete('/api/sets/:setId/slots/:position', (req, res) => {
   const setId = parseSetId(req.params.setId);
   const position = parsePosition(req.params.position);
-  res.json({ removed: deleteSlot(setId, position) });
+  res.json({
+    removed: deleteSlot(setId, position),
+    history: getHistoryState(),
+  });
 });
 
 app.get('/api/sets/:setId/activity', (req, res) => {

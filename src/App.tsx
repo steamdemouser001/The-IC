@@ -3,6 +3,9 @@ import './styles.css';
 import { ApiError, api } from './api';
 import type {
   ActivityItem,
+  BootstrapData,
+  HistoryActionResponse,
+  HistoryState,
   InventoryStats,
   SearchCommitTarget,
   SearchTarget,
@@ -27,10 +30,32 @@ import { SearchBox } from './components/SearchBox';
 import { SetDialog } from './components/SetDialog';
 import { SetSwitcher } from './components/SetSwitcher';
 import { Toast } from './components/Toast';
-import { BrandMark, PanelIcon, PlusIcon } from './components/Icons';
+import {
+  BrandMark,
+  PanelIcon,
+  PlusIcon,
+  RedoIcon,
+  UndoIcon,
+} from './components/Icons';
 
 const ACTIVE_SET_KEY = 'the-ic.activeSetId';
 const EMPTY_SLOTS: Slot[] = [];
+const EMPTY_HISTORY: HistoryState = {
+  canUndo: false,
+  canRedo: false,
+  undoLabel: null,
+  redoLabel: null,
+  undoCount: 0,
+  redoCount: 0,
+};
+
+function normalizeSlotsBySet(raw: Record<string, Slot[]> | undefined): Record<number, Slot[]> {
+  const normalized: Record<number, Slot[]> = {};
+  for (const [key, list] of Object.entries(raw ?? {})) {
+    normalized[Number(key)] = list;
+  }
+  return normalized;
+}
 
 const isNarrowViewport = (): boolean =>
   typeof window !== 'undefined' && window.matchMedia('(max-width: 1024px)').matches;
@@ -78,6 +103,9 @@ export default function App() {
   const [currentSetId, setCurrentSetId] = useState<number | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityVersion, setActivityVersion] = useState(0);
+  const [history, setHistory] = useState<HistoryState>(EMPTY_HISTORY);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [movingSet, setMovingSet] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -161,10 +189,7 @@ export default function App() {
       if (!data.sets || data.sets.length === 0) {
         throw new Error('没有可用的存储集');
       }
-      const normalized: Record<number, Slot[]> = {};
-      for (const [key, list] of Object.entries(data.slotsBySet ?? {})) {
-        normalized[Number(key)] = list;
-      }
+      const normalized = normalizeSlotsBySet(data.slotsBySet);
 
       let storedId: number | null = null;
       try {
@@ -178,6 +203,7 @@ export default function App() {
 
       setSets(sorted);
       setSlotsBySet(normalized);
+      setHistory(data.history ?? EMPTY_HISTORY);
       currentSetIdRef.current = active.id;
       setCurrentSetId(active.id);
       setSelectedPos(null);
@@ -287,9 +313,10 @@ export default function App() {
       setSetDialogError(null);
       try {
         if (setDialog.mode === 'create') {
-          const created = await api.createSet(name, note);
+          const { set: created, history: nextHistory } = await api.createSet(name, note);
           setSets((previous) => sortSets([...previous, created]));
           setSlotsBySet((previous) => ({ ...previous, [created.id]: makeEmptySlots(created.total) }));
+          setHistory(nextHistory);
           setSetDialog(null);
           currentSetIdRef.current = created.id;
           setCurrentSetId(created.id);
@@ -306,10 +333,14 @@ export default function App() {
           canvasRef.current?.fit(false);
           showToast(`已创建并切换到存储集「${created.name}」`, 'success');
         } else if (currentSetId !== null) {
-          const updated = await api.updateSet(currentSetId, { name, note });
+          const { set: updated, history: nextHistory } = await api.updateSet(currentSetId, {
+            name,
+            note,
+          });
           setSets((previous) =>
             sortSets(previous.map((set) => (set.id === updated.id ? updated : set))),
           );
+          setHistory(nextHistory);
           setSetDialog(null);
           refreshActivity();
           showToast(`存储集已保存为「${updated.name}」`, 'success');
@@ -328,7 +359,7 @@ export default function App() {
     setSubmitting(true);
     setSetDialogError(null);
     try {
-      const removed = await api.deleteSet(currentSetId);
+      const { removed, history: nextHistory } = await api.deleteSet(currentSetId);
       const remaining = sortSets(setsRef.current.filter((set) => set.id !== removed.id));
       if (remaining.length === 0) {
         throw new Error('至少需要保留一个存储集');
@@ -340,6 +371,7 @@ export default function App() {
         delete next[removed.id];
         return next;
       });
+      setHistory(nextHistory);
       setSetDialog(null);
       switchSet(remaining[0].id, { fit: true });
       showToast(`已删除空存储集「${removed.name}」`, 'default');
@@ -349,6 +381,25 @@ export default function App() {
       setSubmitting(false);
     }
   }, [setDialog, currentSetId, switchSet, showToast]);
+
+  const handleMoveSet = useCallback(
+    async (setId: number, direction: 'up' | 'down') => {
+      if (movingSet) return;
+      setMovingSet(true);
+      try {
+        const { sets: updatedSets, history: nextHistory } = await api.moveSet(setId, direction);
+        const sorted = sortSets(updatedSets);
+        setsRef.current = sorted;
+        setSets(sorted);
+        setHistory(nextHistory);
+      } catch (error) {
+        showToast(getErrorMessage(error), 'warn');
+      } finally {
+        setMovingSet(false);
+      }
+    },
+    [movingSet, showToast],
+  );
 
   /* ----------------------------- 仓位更新 ----------------------------- */
 
@@ -438,7 +489,12 @@ export default function App() {
       setSubmitting(true);
       setFormError(null);
       try {
-        const created = await api.createSlot(setId, position, payload);
+        const { slot: created, history: nextHistory } = await api.createSlot(
+          setId,
+          position,
+          payload,
+        );
+        setHistory(nextHistory);
         updateSlotInSet(setId, created);
         setQuickAdd(null);
         setSelectedPos(position);
@@ -470,7 +526,12 @@ export default function App() {
       setSubmitting(true);
       setFormError(null);
       try {
-        const updated = await api.updateSlot(setId, position, payload);
+        const { slot: updated, history: nextHistory } = await api.updateSlot(
+          setId,
+          position,
+          payload,
+        );
+        setHistory(nextHistory);
         updateSlotInSet(setId, updated);
         setEditing(false);
         refreshActivity();
@@ -491,7 +552,8 @@ export default function App() {
     setSubmitting(true);
     setFormError(null);
     try {
-      const removed = await api.deleteSlot(setId, position);
+      const { removed, history: nextHistory } = await api.deleteSlot(setId, position);
+      setHistory(nextHistory);
       updateSlotInSet(setId, makeEmptySlot(position));
       setEditing(false);
       refreshActivity();
@@ -505,7 +567,12 @@ export default function App() {
         onAction: () => {
           void (async () => {
             try {
-              const restored = await api.createSlot(setId, position, restorePayload);
+              const { slot: restored, history: undoHistory } = await api.createSlot(
+                setId,
+                position,
+                restorePayload,
+              );
+              setHistory(undoHistory);
               updateSlotInSet(setId, restored);
               refreshActivity();
               if (currentSetIdRef.current === setId) {
@@ -548,7 +615,12 @@ export default function App() {
 
     setSubmitting(true);
     try {
-      const created = await api.createSlot(setId, target.position, slotToPayload(source));
+      const { slot: created, history: nextHistory } = await api.createSlot(
+        setId,
+        target.position,
+        slotToPayload(source),
+      );
+      setHistory(nextHistory);
       updateSlotInSet(setId, created);
       const narrow = isNarrowViewport();
       setSelectedPos(target.position);
@@ -567,6 +639,98 @@ export default function App() {
       setSubmitting(false);
     }
   }, [currentSetId, selectedSlot, slotsBySet, refreshActivity, showToast, updateSlotInSet]);
+
+  /* ----------------------------- 操作回撤 ----------------------------- */
+
+  const applyRestoredState = useCallback((payload: HistoryActionResponse) => {
+    const normalized = normalizeSlotsBySet(payload.slotsBySet);
+    const sorted = sortSets(payload.sets);
+    if (sorted.length === 0) return;
+
+    const previousSetId = currentSetIdRef.current;
+    const preferredSetId = payload.activeSetId;
+    const targetSet =
+      (preferredSetId !== null
+        ? sorted.find((set) => set.id === preferredSetId)
+        : undefined) ??
+      (previousSetId !== null ? sorted.find((set) => set.id === previousSetId) : undefined) ??
+      sorted[0];
+    const setChanged = targetSet.id !== previousSetId;
+
+    setsRef.current = sorted;
+    currentSetIdRef.current = targetSet.id;
+    setSets(sorted);
+    setSlotsBySet(normalized);
+    setHistory(payload.history ?? EMPTY_HISTORY);
+    setCurrentSetId(targetSet.id);
+    setEditing(false);
+    setFormError(null);
+    setPreviewPos(null);
+    if (setChanged) {
+      setSelectedPos(null);
+      setStatusFilter('all');
+      setActivity([]);
+      canvasRef.current?.fit(false);
+    }
+    try {
+      window.localStorage.setItem(ACTIVE_SET_KEY, String(targetSet.id));
+    } catch {
+      /* ignore */
+    }
+    setActivityVersion((value) => value + 1);
+  }, []);
+
+  const runHistory = useCallback(
+    async (action: 'undo' | 'redo') => {
+      if (
+        historyBusy ||
+        submitting ||
+        editing ||
+        quickAdd ||
+        setDialog ||
+        loading ||
+        loadError
+      ) {
+        return;
+      }
+      if (action === 'undo' ? !history.canUndo : !history.canRedo) return;
+
+      setHistoryBusy(true);
+      try {
+        const payload = action === 'undo' ? await api.undo() : await api.redo();
+        applyRestoredState(payload);
+        showToast(
+          `${action === 'undo' ? '已撤销' : '已重做'}：${payload.label}`,
+          action === 'undo' ? 'default' : 'success',
+        );
+      } catch (error) {
+        showToast(getErrorMessage(error), 'error');
+      } finally {
+        setHistoryBusy(false);
+      }
+    },
+    [
+      historyBusy,
+      submitting,
+      editing,
+      quickAdd,
+      setDialog,
+      loading,
+      loadError,
+      history.canUndo,
+      history.canRedo,
+      applyRestoredState,
+      showToast,
+    ],
+  );
+
+  const handleUndo = useCallback(() => {
+    void runHistory('undo');
+  }, [runHistory]);
+
+  const handleRedo = useCallback(() => {
+    void runHistory('redo');
+  }, [runHistory]);
 
   /* ----------------------------- 搜索联动 ----------------------------- */
 
@@ -639,6 +803,59 @@ export default function App() {
   }, [quickAdd, setDialog, loading, loadError, editing, stats.empty, openQuickAdd, showToast]);
 
   useEffect(() => {
+    if (!(typeof window !== 'undefined')) return;
+    const handleHistoryKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        quickAdd ||
+        setDialog ||
+        loading ||
+        loadError ||
+        editing ||
+        submitting ||
+        historyBusy
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (history.canRedo) void runHistory('redo');
+        } else if (history.canUndo) {
+          void runHistory('undo');
+        }
+      } else if (key === 'y' && !event.shiftKey) {
+        event.preventDefault();
+        if (history.canRedo) void runHistory('redo');
+      }
+    };
+    window.addEventListener('keydown', handleHistoryKey);
+    return () => window.removeEventListener('keydown', handleHistoryKey);
+  }, [
+    quickAdd,
+    setDialog,
+    loading,
+    loadError,
+    editing,
+    submitting,
+    historyBusy,
+    history.canUndo,
+    history.canRedo,
+    runHistory,
+  ]);
+
+  useEffect(() => {
     const media = window.matchMedia('(max-width: 1024px)');
     const handleChange = (event: MediaQueryListEvent) => {
       if (!event.matches) setPanelOpen(true);
@@ -650,6 +867,16 @@ export default function App() {
   /* ----------------------------- 渲染 ----------------------------- */
 
   const headerSetName = currentSet?.name ?? '';
+  const historyLocked =
+    loading ||
+    Boolean(loadError) ||
+    editing ||
+    submitting ||
+    historyBusy ||
+    quickAdd !== null ||
+    setDialog !== null;
+  const undoDisabled = historyLocked || !history.canUndo;
+  const redoDisabled = historyLocked || !history.canRedo;
 
   return (
     <div className="app">
@@ -669,7 +896,9 @@ export default function App() {
           currentSetId={currentSetId}
           counts={counts}
           disabled={loading || Boolean(loadError) || setsWithCounts.length === 0}
+          moving={movingSet}
           onSwitch={handleSetSwitch}
+          onMove={handleMoveSet}
           onCreate={openCreateSet}
           onRename={openRenameSet}
         />
@@ -697,6 +926,36 @@ export default function App() {
               {loading ? '—' : stats.occupied}
               <small>/{stats.total || 100}</small>
             </span>
+          </div>
+          <div className="history-group" role="group" aria-label="操作回撤">
+            <button
+              type="button"
+              className="history-btn"
+              onClick={handleUndo}
+              disabled={undoDisabled}
+              aria-label={history.canUndo ? `撤销：${history.undoLabel}` : '撤销（没有可撤销的操作）'}
+              title={
+                history.canUndo
+                  ? `撤销：${history.undoLabel}（Ctrl+Z）`
+                  : '没有可撤销的操作'
+              }
+            >
+              <UndoIcon size={16} />
+            </button>
+            <button
+              type="button"
+              className="history-btn"
+              onClick={handleRedo}
+              disabled={redoDisabled}
+              aria-label={history.canRedo ? `重做：${history.redoLabel}` : '重做（没有可重做的操作）'}
+              title={
+                history.canRedo
+                  ? `重做：${history.redoLabel}（Ctrl+Shift+Z / Ctrl+Y）`
+                  : '没有可重做的操作'
+              }
+            >
+              <RedoIcon size={16} />
+            </button>
           </div>
           <button
             type="button"
@@ -733,6 +992,37 @@ export default function App() {
           <ErrorScreen message={loadError} onRetry={() => void loadAll()} />
         ) : currentSet ? (
           <>
+            <Inspector
+              open={panelOpen}
+              currentSet={currentSet}
+              selectedSlot={selectedSlot}
+              editing={editing}
+              submitting={submitting}
+              formError={formError}
+              activity={activity}
+              history={history}
+              historyBusy={historyBusy || historyLocked}
+              stats={stats}
+              statusFilter={statusFilter}
+              onFilterChange={setStatusFilter}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              onEdit={handleStartEdit}
+              onCancelEdit={handleCancelEdit}
+              onSave={handleSaveEdit}
+              onDelete={handleDeleteSlot}
+              onClone={handleCloneSlot}
+              onQuickAdd={(position) => openQuickAdd(position)}
+              onDeselect={handleInspectorDeselect}
+              onClosePanel={handleClosePanel}
+            />
+            <button
+              type="button"
+              className={`inspector-backdrop${panelOpen ? ' is-open' : ''}`}
+              aria-label="关闭仓位面板"
+              tabIndex={-1}
+              onClick={handleClosePanel}
+            />
             <GridCanvas
               ref={canvasRef}
               slots={currentSlots}
@@ -745,33 +1035,6 @@ export default function App() {
               onSelect={handleCanvasSelect}
               onEditRequest={handleCellEdit}
               onFilterChange={setStatusFilter}
-            />
-            <button
-              type="button"
-              className={`inspector-backdrop${panelOpen ? ' is-open' : ''}`}
-              aria-label="关闭仓位面板"
-              tabIndex={-1}
-              onClick={handleClosePanel}
-            />
-            <Inspector
-              open={panelOpen}
-              currentSet={currentSet}
-              selectedSlot={selectedSlot}
-              editing={editing}
-              submitting={submitting}
-              formError={formError}
-              activity={activity}
-              stats={stats}
-              statusFilter={statusFilter}
-              onFilterChange={setStatusFilter}
-              onEdit={handleStartEdit}
-              onCancelEdit={handleCancelEdit}
-              onSave={handleSaveEdit}
-              onDelete={handleDeleteSlot}
-              onClone={handleCloneSlot}
-              onQuickAdd={(position) => openQuickAdd(position)}
-              onDeselect={handleInspectorDeselect}
-              onClosePanel={handleClosePanel}
             />
           </>
         ) : null}

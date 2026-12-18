@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   ActivityItem,
+  HistoryState,
   InventoryStats,
   Slot,
   SlotPayload,
@@ -28,8 +29,10 @@ import {
   DownloadIcon,
   EditIcon,
   PlusIcon,
+  RedoIcon,
   SetsIcon,
   TrashIcon,
+  UndoIcon,
 } from './Icons';
 import { SlotForm } from './SlotForm';
 
@@ -41,9 +44,13 @@ interface InspectorProps {
   submitting: boolean;
   formError: string | null;
   activity: ActivityItem[];
+  history: HistoryState;
+  historyBusy: boolean;
   stats: InventoryStats;
   statusFilter: StatusFilter;
   onFilterChange: (filter: StatusFilter) => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onEdit: () => void;
   onCancelEdit: () => void;
   onSave: (payload: SlotPayload) => void;
@@ -62,9 +69,13 @@ export function Inspector({
   submitting,
   formError,
   activity,
+  history,
+  historyBusy,
   stats,
   statusFilter,
   onFilterChange,
+  onUndo,
+  onRedo,
   onEdit,
   onCancelEdit,
   onSave,
@@ -331,6 +342,52 @@ export function Inspector({
 
           <section className="ov-section">
             <div className="section-title">
+              <span>操作回撤</span>
+              <span className="section-note">Ctrl+Z / Ctrl+Shift+Z</span>
+            </div>
+            <div className="history-card">
+              <div className="history-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!history.canUndo || historyBusy}
+                  title={history.canUndo ? `撤销：${history.undoLabel}` : '没有可撤销的操作'}
+                  onClick={onUndo}
+                >
+                  <UndoIcon size={14} />
+                  撤销
+                  {history.undoCount > 0 && (
+                    <span className="history-count">{history.undoCount}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!history.canRedo || historyBusy}
+                  title={history.canRedo ? `重做：${history.redoLabel}` : '没有可重做的操作'}
+                  onClick={onRedo}
+                >
+                  <RedoIcon size={14} />
+                  重做
+                  {history.redoCount > 0 && (
+                    <span className="history-count">{history.redoCount}</span>
+                  )}
+                </button>
+              </div>
+              <p className="history-next">
+                {history.canUndo ? (
+                  <>
+                    下一步可撤销：<b>{history.undoLabel}</b>
+                  </>
+                ) : (
+                  '暂无可撤销的操作'
+                )}
+              </p>
+            </div>
+          </section>
+
+          <section className="ov-section">
+            <div className="section-title">
               <span>快捷操作</span>
             </div>
             <div className="shortcut-list">
@@ -351,6 +408,12 @@ export function Inspector({
               </div>
               <div>
                 <kbd>0</kbd> 适应窗口
+              </div>
+              <div>
+                <kbd>Ctrl+Z</kbd> 撤销
+              </div>
+              <div>
+                <kbd>Ctrl+Shift+Z</kbd> 重做
               </div>
             </div>
           </section>

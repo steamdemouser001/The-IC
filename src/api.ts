@@ -1,9 +1,12 @@
-import type { ActivityItem, Slot, SlotPayload, StorageSet } from './types';
-
-export interface BootstrapResponse {
-  sets: StorageSet[];
-  slotsBySet: Record<string, Slot[]>;
-}
+import type {
+  ActivityItem,
+  BootstrapData,
+  HistoryActionResponse,
+  HistoryState,
+  Slot,
+  SlotPayload,
+  StorageSet,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -49,65 +52,83 @@ const jsonOptions = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export const api = {
-  bootstrap: () => request<BootstrapResponse>('/api/bootstrap'),
+interface SlotMutationResult {
+  slot: Slot;
+  history: HistoryState;
+}
 
-  createSet: async (name: string, note: string): Promise<StorageSet> => {
-    const data = await request<{ set: StorageSet }>(
+export const api = {
+  bootstrap: () => request<BootstrapData>('/api/bootstrap'),
+
+  createSet: async (
+    name: string,
+    note: string,
+  ): Promise<{ set: StorageSet; history: HistoryState }> => {
+    return request<{ set: StorageSet; history: HistoryState }>(
       '/api/sets',
       jsonOptions('POST', { name, note }),
     );
-    return data.set;
   },
 
   updateSet: async (
     setId: number,
     payload: { name?: string; note?: string },
-  ): Promise<StorageSet> => {
-    const data = await request<{ set: StorageSet }>(
+  ): Promise<{ set: StorageSet; history: HistoryState }> => {
+    return request<{ set: StorageSet; history: HistoryState }>(
       `/api/sets/${setId}`,
       jsonOptions('PATCH', payload),
     );
-    return data.set;
   },
 
-  deleteSet: async (setId: number): Promise<StorageSet> => {
-    const data = await request<{ removed: StorageSet }>(`/api/sets/${setId}`, {
-      method: 'DELETE',
-    });
-    return data.removed;
+  deleteSet: async (
+    setId: number,
+  ): Promise<{ removed: StorageSet; history: HistoryState }> => {
+    return request<{ removed: StorageSet; history: HistoryState }>(
+      `/api/sets/${setId}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  moveSet: async (
+    setId: number,
+    direction: 'up' | 'down',
+  ): Promise<{ sets: StorageSet[]; history: HistoryState }> => {
+    return request<{ sets: StorageSet[]; history: HistoryState }>(
+      `/api/sets/${setId}/move`,
+      jsonOptions('POST', { direction }),
+    );
   },
 
   createSlot: async (
     setId: number,
     position: number,
     payload: SlotPayload,
-  ): Promise<Slot> => {
-    const data = await request<{ slot: Slot }>(
+  ): Promise<SlotMutationResult> => {
+    return request<SlotMutationResult>(
       `/api/sets/${setId}/slots/${position}`,
       jsonOptions('POST', payload),
     );
-    return data.slot;
   },
 
   updateSlot: async (
     setId: number,
     position: number,
     payload: SlotPayload,
-  ): Promise<Slot> => {
-    const data = await request<{ slot: Slot }>(
+  ): Promise<SlotMutationResult> => {
+    return request<SlotMutationResult>(
       `/api/sets/${setId}/slots/${position}`,
       jsonOptions('PUT', payload),
     );
-    return data.slot;
   },
 
-  deleteSlot: async (setId: number, position: number): Promise<Slot> => {
-    const data = await request<{ removed: Slot }>(
+  deleteSlot: async (
+    setId: number,
+    position: number,
+  ): Promise<{ removed: Slot; history: HistoryState }> => {
+    return request<{ removed: Slot; history: HistoryState }>(
       `/api/sets/${setId}/slots/${position}`,
       { method: 'DELETE' },
     );
-    return data.removed;
   },
 
   listActivity: async (setId: number, limit = 6): Promise<ActivityItem[]> => {
@@ -116,4 +137,8 @@ export const api = {
     );
     return data.activity;
   },
+
+  undo: () => request<HistoryActionResponse>('/api/undo', { method: 'POST' }),
+
+  redo: () => request<HistoryActionResponse>('/api/redo', { method: 'POST' }),
 };

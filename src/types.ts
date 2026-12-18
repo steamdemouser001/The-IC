@@ -72,6 +72,28 @@ export interface InventoryStats {
   byCategory: Record<Category, number>;
 }
 
+export interface HistoryState {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  undoCount: number;
+  redoCount: number;
+}
+
+export interface BootstrapData {
+  sets: StorageSet[];
+  slotsBySet: Record<string, Slot[]>;
+  history: HistoryState;
+}
+
+export interface HistoryActionResponse extends BootstrapData {
+  action: 'undo' | 'redo';
+  label: string;
+  kind: string;
+  activeSetId: number | null;
+}
+
 export interface ToastMessage {
   id: number;
   message: string;

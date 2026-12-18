@@ -92,6 +92,22 @@ const SCHEMA_SQL = `
 
   CREATE INDEX IF NOT EXISTS idx_activity_set
     ON activity(set_id, id DESC);
+
+  CREATE TABLE IF NOT EXISTS operations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    set_id INTEGER,
+    set_name TEXT NOT NULL DEFAULT '',
+    position INTEGER,
+    before_json TEXT,
+    after_json TEXT,
+    undone INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_operations_undone
+    ON operations(undone, id DESC);
 `;
 
 const pad = (position) => String(position).padStart(2, '0');
@@ -200,6 +216,20 @@ function prepareStatements() {
   stmt.findSetByName = db.prepare(
     'SELECT id FROM sets WHERE lower(name) = lower(?) AND id != ?',
   );
+  stmt.getRawSetRow = db.prepare('SELECT * FROM sets WHERE id = ?');
+  stmt.insertSetFull = db.prepare(`
+    INSERT INTO sets (id, name, note, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  stmt.updateSetFull = db.prepare(`
+    UPDATE sets SET name = ?, note = ?, sort_order = ?, updated_at = ?
+    WHERE id = ?
+  `);
+  stmt.updateSetSortOrder = db.prepare('UPDATE sets SET sort_order = ? WHERE id = ?');
+  stmt.allSetIdsOrdered = db.prepare(
+    'SELECT id FROM sets ORDER BY sort_order ASC, id ASC',
+  );
+  stmt.countSetsSimple = db.prepare('SELECT COUNT(*) AS count FROM sets');
 
   stmt.allSlots = db.prepare(
     'SELECT * FROM slots WHERE set_id = ? ORDER BY position ASC',
@@ -231,6 +261,30 @@ function prepareStatements() {
   stmt.pruneActivity = db.prepare(`
     DELETE FROM activity
     WHERE id NOT IN (SELECT id FROM activity ORDER BY id DESC LIMIT 400)
+  `);
+
+  stmt.insertOperation = db.prepare(`
+    INSERT INTO operations
+      (kind, label, set_id, set_name, position, before_json, after_json, undone, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `);
+  stmt.lastUndoable = db.prepare(
+    'SELECT * FROM operations WHERE undone = 0 ORDER BY id DESC LIMIT 1',
+  );
+  stmt.firstRedoable = db.prepare(
+    'SELECT * FROM operations WHERE undone = 1 ORDER BY id ASC LIMIT 1',
+  );
+  stmt.historyCounts = db.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN undone = 0 THEN 1 ELSE 0 END), 0) AS undo_count,
+      COALESCE(SUM(CASE WHEN undone = 1 THEN 1 ELSE 0 END), 0) AS redo_count
+    FROM operations
+  `);
+  stmt.clearRedoable = db.prepare('DELETE FROM operations WHERE undone = 1');
+  stmt.markOperation = db.prepare('UPDATE operations SET undone = ? WHERE id = ?');
+  stmt.pruneOperations = db.prepare(`
+    DELETE FROM operations
+    WHERE id NOT IN (SELECT id FROM operations ORDER BY id DESC LIMIT 100)
   `);
 }
 
@@ -293,6 +347,325 @@ export function makeEmptySlot(position) {
 function logActivity(setId, setName, action, position, summary, at = new Date().toISOString()) {
   stmt.insertActivity.run(setId, setName, position, action, summary, at);
   stmt.pruneActivity.run();
+}
+
+/* --------------------------- 操作日志与撤销/重做 --------------------------- */
+
+function withTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* ignore rollback failure */
+    }
+    throw error;
+  }
+}
+
+function snapshotSetRow(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    note: row.note,
+    sort_order: row.sort_order,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function snapshotSlotRow(row) {
+  return {
+    position: row.position,
+    category: row.category,
+    name: row.name,
+    value: row.value,
+    package: row.package,
+    voltage: row.voltage,
+    tolerance: row.tolerance,
+    quantity: row.quantity,
+    status: row.status,
+    note: row.note,
+    tags: row.tags,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function recordOperation({
+  kind,
+  label,
+  setId = null,
+  setName = '',
+  position = null,
+  before = null,
+  after = null,
+  at,
+}) {
+  // 产生新操作后，之前被撤销的分支不再可重做
+  stmt.clearRedoable.run();
+  stmt.insertOperation.run(
+    kind,
+    label,
+    setId,
+    setName,
+    position,
+    before === null ? null : JSON.stringify(before),
+    after === null ? null : JSON.stringify(after),
+    at,
+  );
+  stmt.pruneOperations.run();
+}
+
+function parseSnapshot(json) {
+  if (json === null || json === undefined) return null;
+  return JSON.parse(json);
+}
+
+function insertSlotSnapshot(setId, snap) {
+  if (stmt.getSlotRow.get(setId, snap.position)) {
+    throw new HttpError(
+      409,
+      `无法恢复仓位 #${pad(snap.position)}：该仓位当前已有元器件`,
+    );
+  }
+  stmt.insertSlot.run(
+    setId,
+    snap.position,
+    snap.category,
+    snap.name,
+    snap.value,
+    snap.package,
+    snap.voltage,
+    snap.tolerance,
+    snap.quantity,
+    snap.status,
+    snap.note,
+    snap.tags,
+    snap.created_at,
+    snap.updated_at,
+  );
+}
+
+function applyOperation(op, mode) {
+  const before = parseSnapshot(op.before_json);
+  const after = parseSnapshot(op.after_json);
+  const target = mode === 'undo' ? before : after;
+  const setId = op.set_id;
+  const actionName = mode === 'undo' ? '撤销' : '重做';
+  const fail = (message) => {
+    throw new HttpError(409, `无法${actionName}「${op.label}」：${message}`);
+  };
+  const setExists = () => setId !== null && setId !== undefined && Boolean(stmt.getRawSetRow.get(setId));
+
+  switch (op.kind) {
+    case 'slot.create': {
+      if (!setExists()) fail('所属存储集已不存在');
+      if (mode === 'undo') {
+        const existing = stmt.getSlotRow.get(setId, op.position);
+        if (!existing) fail(`仓位 #${pad(op.position)} 当前为空`);
+        stmt.deleteSlot.run(setId, op.position);
+      } else {
+        insertSlotSnapshot(setId, target);
+      }
+      break;
+    }
+    case 'slot.update': {
+      if (!setExists()) fail('所属存储集已不存在');
+      const existing = stmt.getSlotRow.get(setId, op.position);
+      if (!existing) fail(`仓位 #${pad(op.position)} 当前为空`);
+      stmt.updateSlot.run(
+        target.category,
+        target.name,
+        target.value,
+        target.package,
+        target.voltage,
+        target.tolerance,
+        target.quantity,
+        target.status,
+        target.note,
+        target.tags,
+        target.updated_at,
+        setId,
+        op.position,
+      );
+      break;
+    }
+    case 'slot.delete': {
+      if (!setExists()) fail('所属存储集已不存在');
+      if (mode === 'undo') {
+        insertSlotSnapshot(setId, target);
+      } else {
+        const existing = stmt.getSlotRow.get(setId, op.position);
+        if (!existing) fail(`仓位 #${pad(op.position)} 当前为空`);
+        stmt.deleteSlot.run(setId, op.position);
+      }
+      break;
+    }
+    case 'set.create': {
+      const snap = after;
+      if (mode === 'undo') {
+        const row = stmt.getSetRow.get(snap.id);
+        if (!row) fail('存储集已不存在');
+        if (Number(row.occupied) > 0) {
+          fail(`存储集「${row.name}」内仍有 ${Number(row.occupied)} 个元器件`);
+        }
+        if (Number(stmt.countSetsSimple.get().count) <= 1) {
+          fail('至少需要保留一个存储集');
+        }
+        stmt.deleteSet.run(snap.id);
+      } else {
+        if (stmt.getRawSetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
+        stmt.insertSetFull.run(
+          snap.id,
+          snap.name,
+          snap.note,
+          snap.sort_order,
+          snap.created_at,
+          snap.updated_at,
+        );
+      }
+      break;
+    }
+    case 'set.update': {
+      const row = target;
+      if (!stmt.getRawSetRow.get(row.id)) fail('存储集已不存在');
+      stmt.updateSetFull.run(
+        row.name,
+        row.note,
+        row.sort_order,
+        row.updated_at,
+        row.id,
+      );
+      break;
+    }
+    case 'set.delete': {
+      const snap = before;
+      if (mode === 'undo') {
+        if (stmt.getRawSetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
+        stmt.insertSetFull.run(
+          snap.id,
+          snap.name,
+          snap.note,
+          snap.sort_order,
+          snap.created_at,
+          snap.updated_at,
+        );
+      } else {
+        const row = stmt.getSetRow.get(snap.id);
+        if (!row) fail('存储集已不存在');
+        if (Number(row.occupied) > 0) {
+          fail(`存储集「${row.name}」内仍有 ${Number(row.occupied)} 个元器件`);
+        }
+        if (Number(stmt.countSetsSimple.get().count) <= 1) {
+          fail('至少需要保留一个存储集');
+        }
+        stmt.deleteSet.run(snap.id);
+      }
+      break;
+    }
+    case 'set.move': {
+      const ids = target;
+      if (!Array.isArray(ids)) fail('排序数据不完整');
+      const currentIds = stmt.allSetIdsOrdered.all().map((row) => row.id);
+      if (
+        ids.length !== currentIds.length ||
+        ids.some((id) => !currentIds.includes(id))
+      ) {
+        fail('存储集列表已发生变化');
+      }
+      ids.forEach((id, index) => {
+        stmt.updateSetSortOrder.run(index + 1, id);
+      });
+      break;
+    }
+    default:
+      fail('未知的操作类型');
+  }
+}
+
+function resolveActiveSetId(op, mode) {
+  if (op.kind === 'set.create' && mode === 'undo') return null;
+  if (op.kind === 'set.delete' && mode === 'redo') return null;
+  if (
+    op.set_id !== null &&
+    op.set_id !== undefined &&
+    stmt.getRawSetRow.get(op.set_id)
+  ) {
+    return op.set_id;
+  }
+  return null;
+}
+
+function applyHistoryStep(mode) {
+  const op = mode === 'undo' ? stmt.lastUndoable.get() : stmt.firstRedoable.get();
+  const actionName = mode === 'undo' ? '撤销' : '重做';
+  if (!op) {
+    throw new HttpError(409, `没有可以${actionName}的操作`);
+  }
+
+  const activeSetId = withTransaction(() => {
+    applyOperation(op, mode);
+    stmt.markOperation.run(mode === 'undo' ? 1 : 0, op.id);
+
+    const affectedSet =
+      op.set_id !== null && op.set_id !== undefined
+        ? stmt.getRawSetRow.get(op.set_id)
+        : null;
+    if (affectedSet) {
+      logActivity(
+        op.set_id,
+        op.set_name || affectedSet.name,
+        mode === 'undo' ? 'undo' : 'redo',
+        op.position ?? null,
+        `${actionName}：${op.label}`,
+      );
+    }
+    return resolveActiveSetId(op, mode);
+  });
+
+  return {
+    action: mode,
+    label: op.label,
+    kind: op.kind,
+    activeSetId,
+    ...getBootstrapData(),
+  };
+}
+
+export function undoLast() {
+  return applyHistoryStep('undo');
+}
+
+export function redoLast() {
+  return applyHistoryStep('redo');
+}
+
+export function getHistoryState() {
+  const undoRow = stmt.lastUndoable.get();
+  const redoRow = stmt.firstRedoable.get();
+  const counts = stmt.historyCounts.get();
+  return {
+    canUndo: Boolean(undoRow),
+    canRedo: Boolean(redoRow),
+    undoLabel: undoRow?.label ?? null,
+    redoLabel: redoRow?.label ?? null,
+    undoCount: Number(counts?.undo_count ?? 0),
+    redoCount: Number(counts?.redo_count ?? 0),
+  };
+}
+
+export function getBootstrapData() {
+  const sets = listSets();
+  const slotsBySet = {};
+  for (const set of sets) {
+    slotsBySet[String(set.id)] = listSlots(set.id).slots;
+  }
+  return { sets, slotsBySet, history: getHistoryState() };
 }
 
 function seedIfEmpty() {
@@ -498,10 +871,24 @@ export function createSet(input) {
   const { name, note } = readSetFields(input);
   assertSetNameAvailable(name);
   const now = new Date().toISOString();
-  const { max } = stmt.maxOrder.get();
-  const result = stmt.insertSet.run(name, note, Number(max) + 1, now, now);
-  const setId = Number(result.lastInsertRowid);
-  logActivity(setId, name, 'set-create', null, `创建存储集「${name}」`, now);
+  const setId = withTransaction(() => {
+    const { max } = stmt.maxOrder.get();
+    const result = stmt.insertSet.run(name, note, Number(max) + 1, now, now);
+    const newId = Number(result.lastInsertRowid);
+    const row = stmt.getRawSetRow.get(newId);
+    const label = `新建存储集「${name}」`;
+    recordOperation({
+      kind: 'set.create',
+      label,
+      setId: newId,
+      setName: name,
+      before: null,
+      after: snapshotSetRow(row),
+      at: now,
+    });
+    logActivity(newId, name, 'set-create', null, `创建存储集「${name}」`, now);
+    return newId;
+  });
   return getSet(setId);
 }
 
@@ -511,30 +898,104 @@ export function updateSet(setId, input) {
   const { name, note } = readSetFields(input, existing);
   assertSetNameAvailable(name, setId);
   const now = new Date().toISOString();
-  stmt.updateSet.run(name, note, now, setId);
-  const summary =
-    name !== existing.name
-      ? `存储集「${existing.name}」重命名为「${name}」`
-      : `更新存储集「${name}」的信息`;
-  logActivity(setId, name, 'set-update', null, summary, now);
+  withTransaction(() => {
+    const beforeRow = stmt.getRawSetRow.get(setId);
+    if (!beforeRow) throw new HttpError(404, '存储集不存在');
+    stmt.updateSet.run(name, note, now, setId);
+    const afterRow = stmt.getRawSetRow.get(setId);
+    const label =
+      name !== beforeRow.name
+        ? `重命名存储集「${beforeRow.name}」→「${name}」`
+        : `修改存储集「${name}」的备注`;
+    recordOperation({
+      kind: 'set.update',
+      label,
+      setId,
+      setName: name,
+      before: snapshotSetRow(beforeRow),
+      after: snapshotSetRow(afterRow),
+      at: now,
+    });
+    const summary =
+      name !== beforeRow.name
+        ? `存储集「${beforeRow.name}」重命名为「${name}」`
+        : `更新存储集「${name}」的信息`;
+    logActivity(setId, name, 'set-update', null, summary, now);
+  });
   return getSet(setId);
 }
 
 export function deleteSet(setId) {
   assertSetId(setId);
-  const existing = getSet(setId);
-  const { count } = stmt.countSets.get();
-  if (Number(count) <= 1) {
-    throw new HttpError(400, '至少需要保留一个存储集');
+  return withTransaction(() => {
+    const existing = getSet(setId);
+    const { count } = stmt.countSets.get();
+    if (Number(count) <= 1) {
+      throw new HttpError(400, '至少需要保留一个存储集');
+    }
+    if (existing.occupied > 0) {
+      throw new HttpError(
+        409,
+        `存储集「${existing.name}」内仍有 ${existing.occupied} 个元器件，请先清空后再删除`,
+      );
+    }
+    const beforeRow = stmt.getRawSetRow.get(setId);
+    const now = new Date().toISOString();
+    stmt.deleteSet.run(setId);
+    recordOperation({
+      kind: 'set.delete',
+      label: `删除存储集「${existing.name}」`,
+      setId,
+      setName: existing.name,
+      before: snapshotSetRow(beforeRow),
+      after: null,
+      at: now,
+    });
+    return existing;
+  });
+}
+
+export function moveSet(setId, direction) {
+  assertSetId(setId);
+  if (direction !== 'up' && direction !== 'down') {
+    throw new HttpError(400, '移动方向只能是 up 或 down', { field: 'direction' });
   }
-  if (existing.occupied > 0) {
-    throw new HttpError(
-      409,
-      `存储集「${existing.name}」内仍有 ${existing.occupied} 个元器件，请先清空后再删除`,
-    );
-  }
-  stmt.deleteSet.run(setId);
-  return existing;
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const ids = stmt.allSetIdsOrdered.all().map((row) => row.id);
+    const index = ids.indexOf(setId);
+    const targetIndex = index + (direction === 'up' ? -1 : 1);
+    if (targetIndex < 0) {
+      throw new HttpError(400, `存储集「${set.name}」已经在最前面`, {
+        field: 'direction',
+      });
+    }
+    if (targetIndex >= ids.length) {
+      throw new HttpError(400, `存储集「${set.name}」已经在最后面`, {
+        field: 'direction',
+      });
+    }
+
+    const before = [...ids];
+    [ids[index], ids[targetIndex]] = [ids[targetIndex], ids[index]];
+    ids.forEach((id, orderIndex) => {
+      stmt.updateSetSortOrder.run(orderIndex + 1, id);
+    });
+
+    const label = `${direction === 'up' ? '上移' : '下移'}存储集「${set.name}」`;
+    const now = new Date().toISOString();
+    recordOperation({
+      kind: 'set.move',
+      label,
+      setId,
+      setName: set.name,
+      before,
+      after: [...ids],
+      at: now,
+    });
+    logActivity(setId, set.name, 'move', null, label, now);
+    return listSets();
+  });
 }
 
 /* ------------------------------- 仓位 ------------------------------- */
@@ -563,77 +1024,119 @@ export function getSlot(setId, position) {
 export function createSlot(setId, position, input) {
   assertSetId(setId);
   assertPosition(position);
-  const set = getSet(setId);
-  if (stmt.getSlotRow.get(setId, position)) {
-    throw new HttpError(409, `仓位 #${pad(position)} 已有元器件，请先清空或更换仓位`, {
-      field: 'position',
+  return withTransaction(() => {
+    const set = getSet(setId);
+    if (stmt.getSlotRow.get(setId, position)) {
+      throw new HttpError(409, `仓位 #${pad(position)} 已有元器件，请先清空或更换仓位`, {
+        field: 'position',
+      });
+    }
+    const payload = normalizePayload(input);
+    const now = new Date().toISOString();
+    stmt.insertSlot.run(
+      setId,
+      position,
+      payload.category,
+      payload.name,
+      payload.value,
+      payload.package,
+      payload.voltage,
+      payload.tolerance,
+      payload.quantity,
+      payload.status,
+      payload.note,
+      JSON.stringify(payload.tags),
+      now,
+      now,
+    );
+    const afterRow = stmt.getSlotRow.get(setId, position);
+    const label = `入库 #${pad(position)} · ${payload.name}`;
+    recordOperation({
+      kind: 'slot.create',
+      label,
+      setId,
+      setName: set.name,
+      position,
+      before: null,
+      after: snapshotSlotRow(afterRow),
+      at: now,
     });
-  }
-  const payload = normalizePayload(input);
-  const now = new Date().toISOString();
-  stmt.insertSlot.run(
-    setId,
-    position,
-    payload.category,
-    payload.name,
-    payload.value,
-    payload.package,
-    payload.voltage,
-    payload.tolerance,
-    payload.quantity,
-    payload.status,
-    payload.note,
-    JSON.stringify(payload.tags),
-    now,
-    now,
-  );
-  logActivity(setId, set.name, 'create', position, `入库 #${pad(position)} · ${payload.name}`, now);
-  return getSlot(setId, position);
+    logActivity(setId, set.name, 'create', position, label, now);
+    return getSlot(setId, position);
+  });
 }
 
 export function updateSlot(setId, position, input) {
   assertSetId(setId);
   assertPosition(position);
-  const set = getSet(setId);
-  const existingRow = stmt.getSlotRow.get(setId, position);
-  if (!existingRow) {
-    throw new HttpError(404, `仓位 #${pad(position)} 当前为空，无法更新`);
-  }
-  const existing = rowToSlot(existingRow);
-  const payload = normalizePayload(input, existing);
-  const now = new Date().toISOString();
-  stmt.updateSlot.run(
-    payload.category,
-    payload.name,
-    payload.value,
-    payload.package,
-    payload.voltage,
-    payload.tolerance,
-    payload.quantity,
-    payload.status,
-    payload.note,
-    JSON.stringify(payload.tags),
-    now,
-    setId,
-    position,
-  );
-  logActivity(setId, set.name, 'update', position, `更新 #${pad(position)} · ${payload.name}`, now);
-  return getSlot(setId, position);
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const existingRow = stmt.getSlotRow.get(setId, position);
+    if (!existingRow) {
+      throw new HttpError(404, `仓位 #${pad(position)} 当前为空，无法更新`);
+    }
+    const before = snapshotSlotRow(existingRow);
+    const existing = rowToSlot(existingRow);
+    const payload = normalizePayload(input, existing);
+    const now = new Date().toISOString();
+    stmt.updateSlot.run(
+      payload.category,
+      payload.name,
+      payload.value,
+      payload.package,
+      payload.voltage,
+      payload.tolerance,
+      payload.quantity,
+      payload.status,
+      payload.note,
+      JSON.stringify(payload.tags),
+      now,
+      setId,
+      position,
+    );
+    const afterRow = stmt.getSlotRow.get(setId, position);
+    recordOperation({
+      kind: 'slot.update',
+      label: `编辑 #${pad(position)} · ${payload.name}`,
+      setId,
+      setName: set.name,
+      position,
+      before,
+      after: snapshotSlotRow(afterRow),
+      at: now,
+    });
+    logActivity(setId, set.name, 'update', position, `更新 #${pad(position)} · ${payload.name}`, now);
+    return getSlot(setId, position);
+  });
 }
 
 export function deleteSlot(setId, position) {
   assertSetId(setId);
   assertPosition(position);
-  const set = getSet(setId);
-  const row = stmt.getSlotRow.get(setId, position);
-  if (!row) {
-    throw new HttpError(404, `仓位 #${pad(position)} 当前为空`);
-  }
-  const removed = rowToSlot(row);
-  const now = new Date().toISOString();
-  stmt.deleteSlot.run(setId, position);
-  logActivity(setId, set.name, 'delete', position, `清空 #${pad(position)} · ${removed.name}`, now);
-  return removed;
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const row = stmt.getSlotRow.get(setId, position);
+    if (!row) {
+      throw new HttpError(404, `仓位 #${pad(position)} 当前为空`);
+    }
+    const removed = rowToSlot(row);
+    const before = snapshotSlotRow(row);
+    const now = new Date().toISOString();
+    stmt.deleteSlot.run(setId, position);
+    const label = `清空 #${pad(position)} · ${removed.name}`;
+    recordOperation({
+      kind: 'slot.delete',
+      label,
+      setId,
+      setName: set.name,
+      position,
+      before,
+      after: null,
+      at: now,
+    });
+    logActivity(setId, set.name, 'delete', position, label, now);
+    return removed;
+  });
 }
 
 export function listActivity(setId, limit = 8) {

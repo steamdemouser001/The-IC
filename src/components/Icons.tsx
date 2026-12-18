@@ -181,7 +181,7 @@ export function PanelIcon({ size = 16, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
       <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M14.5 4v16" />
+      <path d="M9.5 4v16" />
     </svg>
   );
 }
@@ -190,6 +190,32 @@ export function ChevronDownIcon({ size = 16, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
       <path d="M6 9l6 6 6-6" />
+    </svg>
+  );
+}
+
+export function ChevronUpIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M6 15l6-6 6 6" />
+    </svg>
+  );
+}
+
+export function UndoIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M9 14l-5-5 5-5" />
+      <path d="M4 9h10.5A5.5 5.5 0 0120 14.5v.5a5 5 0 01-5 5h-4" />
+    </svg>
+  );
+}
+
+export function RedoIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M15 14l5-5-5-5" />
+      <path d="M20 9H9.5A5.5 5.5 0 004 14.5v.5a5 5 0 005 5h4" />
     </svg>
   );
 }

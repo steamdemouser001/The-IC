@@ -411,6 +411,46 @@ mark {
   font-size: 10px;
 }
 
+/* 顶栏操作回撤 */
+
+.history-group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.history-btn {
+  width: 28px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.history-btn:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(24, 26, 20, 0.1);
+}
+
+.history-btn:disabled {
+  opacity: 0.28;
+}
+
 /* ==========================================================================
    存储集切换器
    ========================================================================== */
@@ -539,12 +579,31 @@ mark {
   overflow-y: auto;
 }
 
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-radius: 6px;
+  transition: background 0.12s ease;
+}
+
+.set-row:hover,
+.set-row.is-active {
+  background: var(--surface-2);
+}
+
+.set-row.is-active {
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+
 .set-item {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 8px 8px 6px;
+  padding: 8px 4px 8px 6px;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -552,13 +611,35 @@ mark {
   text-align: left;
 }
 
-.set-item:hover {
-  background: var(--surface-2);
+.set-move {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 1px;
 }
 
-.set-item.is-active {
-  background: var(--surface-2);
-  box-shadow: inset 3px 0 0 var(--ink);
+.set-move-btn {
+  width: 24px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.set-move-btn:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.set-move-btn:disabled {
+  opacity: 0.22;
 }
 
 .set-item-check {
@@ -1761,7 +1842,7 @@ mark {
 }
 
 /* ==========================================================================
-   右侧面板（概览 / 仓位详情 / 编辑）
+   左侧面板（概览 / 仓位详情 / 编辑）
    ========================================================================== */
 
 .inspector {
@@ -1773,7 +1854,7 @@ mark {
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
 }
 
 .inspector-backdrop {
@@ -2163,6 +2244,55 @@ mark {
   align-items: center;
   gap: 5px;
   white-space: nowrap;
+}
+
+.history-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 7px;
+  background: var(--surface-2);
+}
+
+.history-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.history-actions .btn {
+  flex: 1;
+  background: var(--surface);
+}
+
+.history-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.history-next {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.history-next b {
+  font-weight: 600;
+  color: var(--ink-soft);
 }
 
 .ov-footer {
@@ -3156,13 +3286,13 @@ mark {
   .inspector {
     position: fixed;
     top: var(--header-h);
-    right: 0;
+    left: 0;
     bottom: 0;
     z-index: 70;
     width: min(var(--panel-w), 92vw);
-    transform: translateX(105%);
+    transform: translateX(-105%);
     transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
-    box-shadow: -16px 0 44px rgba(20, 22, 18, 0.16);
+    box-shadow: 16px 0 44px rgba(20, 22, 18, 0.16);
     visibility: hidden;
   }
 
@@ -3365,8 +3495,8 @@ mark {
     height: 28px;
   }
 
-  .brand-name {
-    font-size: 13px;
+  .brand-text {
+    display: none;
   }
 
   .set-trigger {
@@ -3374,7 +3504,20 @@ mark {
   }
 
   .header {
-    gap: 6px 8px;
+    column-gap: 6px;
+  }
+
+  .header-right {
+    gap: 5px;
+  }
+
+  .history-group {
+    height: 34px;
+  }
+
+  .history-btn {
+    width: 26px;
+    height: 28px;
   }
 
   .modal-backdrop {
