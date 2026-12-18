@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import type { Slot, SlotPayload } from '../types';
+import type { FieldOptions, Slot, SlotPayload } from '../types';
 import { pad2, positionToCoord } from '../lib/format';
 import { CloseIcon } from './Icons';
 import { SlotForm } from './SlotForm';
 
 interface QuickAddModalProps {
   slots: Slot[];
+  fieldOptions: FieldOptions;
   currentSetName: string;
   initialPosition: number | null;
   submitting: boolean;
@@ -18,6 +19,7 @@ interface QuickAddModalProps {
 
 export function QuickAddModal({
   slots,
+  fieldOptions,
   currentSetName,
   initialPosition,
   submitting,
@@ -49,6 +51,7 @@ export function QuickAddModal({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape' && !submitting) {
         event.preventDefault();
         onClose();
@@ -155,6 +158,7 @@ export function QuickAddModal({
             </div>
 
             <SlotForm
+              fieldOptions={fieldOptions}
               submitLabel="确认入库"
               submitting={submitting}
               error={error}

@@ -4,9 +4,11 @@ import { ApiError, api } from './api';
 import type {
   ActivityItem,
   BootstrapData,
+  FieldOptions,
   HistoryActionResponse,
   HistoryState,
   InventoryStats,
+  OptionField,
   SearchCommitTarget,
   SearchTarget,
   Slot,
@@ -42,6 +44,8 @@ import {
 
 const ACTIVE_SET_KEY = 'the-ic.activeSetId';
 const EMPTY_SLOTS: Slot[] = [];
+const OPTION_FIELDS: OptionField[] = ['package', 'voltage', 'tolerance'];
+const EMPTY_FIELD_OPTIONS: FieldOptions = { package: [], voltage: [], tolerance: [] };
 const EMPTY_HISTORY: HistoryState = {
   canUndo: false,
   canRedo: false,
@@ -50,6 +54,21 @@ const EMPTY_HISTORY: HistoryState = {
   undoCount: 0,
   redoCount: 0,
 };
+
+function normalizeFieldOptions(raw: FieldOptions | undefined): FieldOptions {
+  const result: FieldOptions = { package: [], voltage: [], tolerance: [] };
+  if (!raw) return result;
+  for (const field of OPTION_FIELDS) {
+    const list = raw[field];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (typeof item !== 'string') continue;
+      const value = item.trim();
+      if (value && !result[field].includes(value)) result[field].push(value);
+    }
+  }
+  return result;
+}
 
 function normalizeSlotsBySet(raw: Record<string, Slot[]> | undefined): Record<number, Slot[]> {
   const normalized: Record<number, Slot[]> = {};
@@ -106,6 +125,7 @@ export default function App() {
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityVersion, setActivityVersion] = useState(0);
   const [history, setHistory] = useState<HistoryState>(EMPTY_HISTORY);
+  const [fieldOptions, setFieldOptions] = useState<FieldOptions>(EMPTY_FIELD_OPTIONS);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [movingSet, setMovingSet] = useState(false);
 
@@ -214,6 +234,7 @@ export default function App() {
 
       setSets(sorted);
       setSlotsBySet(normalized);
+      setFieldOptions(normalizeFieldOptions(data.fieldOptions));
       setHistory(data.history ?? EMPTY_HISTORY);
       currentSetIdRef.current = active.id;
       setCurrentSetId(active.id);
@@ -428,6 +449,19 @@ export default function App() {
     });
   }, []);
 
+  const rememberFieldOptions = useCallback((payload: SlotPayload) => {
+    setFieldOptions((previous) => {
+      let next: FieldOptions | null = null;
+      for (const field of OPTION_FIELDS) {
+        const value = payload[field].trim();
+        if (!value || previous[field].includes(value)) continue;
+        if (!next) next = normalizeFieldOptions(previous);
+        next[field].push(value);
+      }
+      return next ?? previous;
+    });
+  }, []);
+
   const openQuickAdd = useCallback((position: number | null) => {
     setFormError(null);
     setSubmitting(false);
@@ -514,6 +548,7 @@ export default function App() {
           payload,
         );
         setHistory(nextHistory);
+        rememberFieldOptions(payload);
         updateSlotInSet(setId, created);
         setQuickAdd(null);
         setSelectedPos(position);
@@ -535,7 +570,7 @@ export default function App() {
         setSubmitting(false);
       }
     },
-    [currentSetId, refreshActivity, showToast, updateSlotInSet],
+    [currentSetId, refreshActivity, rememberFieldOptions, showToast, updateSlotInSet],
   );
 
   const handleSaveEdit = useCallback(
@@ -552,6 +587,7 @@ export default function App() {
           payload,
         );
         setHistory(nextHistory);
+        rememberFieldOptions(payload);
         updateSlotInSet(setId, updated);
         setEditModal(null);
         refreshActivity();
@@ -562,7 +598,7 @@ export default function App() {
         setSubmitting(false);
       }
     },
-    [currentSetId, editModal, refreshActivity, showToast, updateSlotInSet],
+    [currentSetId, editModal, refreshActivity, rememberFieldOptions, showToast, updateSlotInSet],
   );
 
   const handleDeleteSlot = useCallback(async () => {
@@ -594,6 +630,7 @@ export default function App() {
                 restorePayload,
               );
               setHistory(undoHistory);
+              rememberFieldOptions(restorePayload);
               updateSlotInSet(setId, restored);
               refreshActivity();
               if (currentSetIdRef.current === setId) {
@@ -621,7 +658,7 @@ export default function App() {
     } finally {
       setSubmitting(false);
     }
-  }, [currentSetId, selectedSlot, refreshActivity, showToast, updateSlotInSet]);
+  }, [currentSetId, selectedSlot, refreshActivity, rememberFieldOptions, showToast, updateSlotInSet]);
 
   const openMoveSlot = useCallback(() => {
     if (!selectedSlot || !selectedSlot.occupied) return;
@@ -1103,6 +1140,7 @@ export default function App() {
         <QuickAddModal
           key={quickAdd.key}
           slots={currentSlots}
+          fieldOptions={fieldOptions}
           currentSetName={currentSet.name}
           initialPosition={quickAdd.position}
           submitting={submitting}
@@ -1117,6 +1155,7 @@ export default function App() {
         <EditSlotModal
           key={editModal.key}
           slot={editTargetSlot}
+          fieldOptions={fieldOptions}
           currentSetName={currentSet.name}
           submitting={submitting}
           error={formError}

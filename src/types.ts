@@ -81,9 +81,13 @@ export interface HistoryState {
   redoCount: number;
 }
 
+export type OptionField = 'package' | 'voltage' | 'tolerance';
+export type FieldOptions = Record<OptionField, string[]>;
+
 export interface BootstrapData {
   sets: StorageSet[];
   slotsBySet: Record<string, Slot[]>;
+  fieldOptions?: FieldOptions;
   history: HistoryState;
 }
 

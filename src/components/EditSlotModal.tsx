@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import type { Slot, SlotPayload } from '../types';
+import type { FieldOptions, Slot, SlotPayload } from '../types';
 import { CATEGORY_META } from '../data/meta';
 import { pad2, positionToCoord, slotToPayload } from '../lib/format';
 import { CloseIcon } from './Icons';
@@ -8,6 +8,7 @@ import { SlotForm } from './SlotForm';
 
 interface EditSlotModalProps {
   slot: Slot;
+  fieldOptions: FieldOptions;
   currentSetName: string;
   submitting: boolean;
   error: string | null;
@@ -17,6 +18,7 @@ interface EditSlotModalProps {
 
 export function EditSlotModal({
   slot,
+  fieldOptions,
   currentSetName,
   submitting,
   error,
@@ -29,6 +31,7 @@ export function EditSlotModal({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape' && !submitting) {
         event.preventDefault();
         onClose();
@@ -82,6 +85,7 @@ export function EditSlotModal({
 
         <SlotForm
           initial={slotToPayload(slot)}
+          fieldOptions={fieldOptions}
           submitLabel="保存修改"
           submitting={submitting}
           error={error}

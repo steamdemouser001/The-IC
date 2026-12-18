@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Category, SlotPayload, SlotStatus } from '../types';
+import type { Category, FieldOptions, SlotPayload, SlotStatus } from '../types';
 import {
   CATEGORY_META,
   CATEGORY_ORDER,
@@ -12,9 +12,11 @@ import {
 } from '../data/meta';
 import { parseTagsInput } from '../lib/format';
 import { CategoryIcon } from './Icons';
+import { ComboBox } from './ComboBox';
 
 interface SlotFormProps {
   initial?: SlotPayload | null;
+  fieldOptions?: FieldOptions;
   submitLabel: string;
   submitting: boolean;
   error: string | null;
@@ -77,11 +79,25 @@ function parseValuedName(
   return null;
 }
 
-function optionList(options: string[], current: string): string[] {
+function optionList(
+  options: string[],
+  current: string,
+  extra: string[] = [],
+): string[] {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const raw of [...options, ...extra]) {
+    const item = raw.trim();
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    list.push(item);
+  }
   const value = current.trim();
-  if (!value || options.includes(value)) return options;
-  return [value, ...options];
+  if (value && !seen.has(value)) list.unshift(value);
+  return list;
 }
+
+const EMPTY_FIELD_OPTIONS: FieldOptions = { package: [], voltage: [], tolerance: [] };
 
 function normalizeNumericInput(value: string): string {
   return value.trim().replace(/^0+(?=\d)/, '');
@@ -123,6 +139,7 @@ function initialState(initial?: SlotPayload | null): FormState {
 
 export function SlotForm({
   initial,
+  fieldOptions = EMPTY_FIELD_OPTIONS,
   submitLabel,
   submitting,
   error,
@@ -381,76 +398,67 @@ export function SlotForm({
               onChange={(event) => update('value', event.target.value)}
             />
           </label>
-          <label className="field" htmlFor={`${uid}-package`}>
-            <span className="field-label">
+          <div className="field">
+            <label className="field-label" htmlFor={`${uid}-package`}>
               封装
-              <span className="optional">下拉选择</span>
-            </span>
-            <span className="select-wrap">
-              <select
-                id={`${uid}-package`}
-                className="select"
-                value={form.package}
-                disabled={submitting}
-                onChange={(event) => update('package', event.target.value)}
-              >
-                <option value="">未填写</option>
-                {optionList(PACKAGE_SUGGESTIONS, form.package).map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
+              <span className="optional">可选可输入</span>
+            </label>
+            <ComboBox
+              id={`${uid}-package`}
+              value={form.package}
+              options={optionList(
+                PACKAGE_SUGGESTIONS,
+                form.package,
+                fieldOptions.package,
+              )}
+              placeholder="未填写，或输入新封装"
+              disabled={submitting}
+              onValueChange={(value) => update('package', value)}
+            />
+          </div>
         </div>
 
         <div className="form-row">
-          <label className="field" htmlFor={`${uid}-voltage`}>
-            <span className="field-label">
+          <div className="field">
+            <label className="field-label" htmlFor={`${uid}-voltage`}>
               耐压
-              <span className="optional">下拉选择</span>
-            </span>
-            <span className="select-wrap">
-              <select
-                id={`${uid}-voltage`}
-                className="select"
-                value={form.voltage}
-                disabled={submitting}
-                onChange={(event) => update('voltage', event.target.value)}
-              >
-                <option value="">未填写</option>
-                {optionList(VOLTAGE_OPTIONS, form.voltage).map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label className="field" htmlFor={`${uid}-tolerance`}>
-            <span className="field-label">
+              <span className="optional">可选可输入</span>
+            </label>
+            <ComboBox
+              id={`${uid}-voltage`}
+              value={form.voltage}
+              options={optionList(
+                VOLTAGE_OPTIONS,
+                form.voltage,
+                fieldOptions.voltage,
+              )}
+              placeholder="未填写，或输入新耐压"
+              disabled={submitting}
+              onValueChange={(value) => update('voltage', value)}
+            />
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor={`${uid}-tolerance`}>
               误差
-              <span className="optional">下拉选择</span>
-            </span>
-            <span className="select-wrap">
-              <select
-                id={`${uid}-tolerance`}
-                className="select"
-                value={form.tolerance}
-                disabled={submitting}
-                onChange={(event) => update('tolerance', event.target.value)}
-              >
-                <option value="">未填写</option>
-                {optionList(TOLERANCE_OPTIONS, form.tolerance).map((item) => (
-                  <option key={item} value={item}>
-                    {item}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
+              <span className="optional">可选可输入</span>
+            </label>
+            <ComboBox
+              id={`${uid}-tolerance`}
+              value={form.tolerance}
+              options={optionList(
+                TOLERANCE_OPTIONS,
+                form.tolerance,
+                fieldOptions.tolerance,
+              )}
+              placeholder="未填写，或输入新误差"
+              disabled={submitting}
+              onValueChange={(value) => update('tolerance', value)}
+            />
+          </div>
         </div>
+        <p className="form-hint">
+          封装、耐压、误差可从下拉选择，也可直接输入；保存后新值会自动加入下拉供后续使用。
+        </p>
 
         <div className="form-row">
           <label className="field" htmlFor={`${uid}-quantity`}>

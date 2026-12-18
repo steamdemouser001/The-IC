@@ -108,6 +108,14 @@ const SCHEMA_SQL = `
 
   CREATE INDEX IF NOT EXISTS idx_operations_undone
     ON operations(undone, id DESC);
+
+  CREATE TABLE IF NOT EXISTS field_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    field TEXT NOT NULL,
+    value TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (field, value)
+  );
 `;
 
 const pad = (position) => String(position).padStart(2, '0');
@@ -286,6 +294,14 @@ function prepareStatements() {
     DELETE FROM operations
     WHERE id NOT IN (SELECT id FROM operations ORDER BY id DESC LIMIT 100)
   `);
+
+  stmt.insertFieldOption = db.prepare(`
+    INSERT OR IGNORE INTO field_options (field, value, created_at)
+    VALUES (?, ?, ?)
+  `);
+  stmt.listFieldOptions = db.prepare(
+    'SELECT field, value FROM field_options ORDER BY id ASC',
+  );
 }
 
 function rowToSet(row) {
@@ -677,7 +693,7 @@ export function getBootstrapData() {
   for (const set of sets) {
     slotsBySet[String(set.id)] = listSlots(set.id).slots;
   }
-  return { sets, slotsBySet, history: getHistoryState() };
+  return { sets, slotsBySet, fieldOptions: listFieldOptions(), history: getHistoryState() };
 }
 
 function seedIfEmpty() {
@@ -854,10 +870,111 @@ function normalizePayload(input, existing = null) {
   };
 }
 
+const OPTION_FIELDS = ['package', 'voltage', 'tolerance'];
+const VALUE_UNITS = {
+  resistor: ['Ω', 'kΩ', 'MΩ'],
+  capacitor: ['pF', 'nF', 'µF'],
+};
+const VALUE_UNIT_ALIASES = {
+  Ω: ['ω', 'ohm', 'r'],
+  kΩ: ['kω', 'kohm', 'k'],
+  MΩ: ['mω', 'mohm', 'm'],
+  pF: ['pf'],
+  nF: ['nf'],
+  µF: ['µf', 'μf', 'uf'],
+};
+const NUMERIC_VALUE = /^\d+(?:\.\d+)?$/;
+
+/** 把电阻/电容的手工单位写法（如 47r、9.1k、1.5uf）规范为下拉可选单位。 */
+function canonicalValuedName(category, rawName) {
+  const units = VALUE_UNITS[category];
+  if (!units) return String(rawName ?? '').trim();
+  const name = String(rawName ?? '').trim();
+  if (!name) return '';
+  const lower = name.toLowerCase();
+  const ordered = [...units].sort((a, b) => b.length - a.length);
+  for (const unit of ordered) {
+    const aliases = VALUE_UNIT_ALIASES[unit] ?? [unit.toLowerCase()];
+    for (const alias of aliases) {
+      if (!lower.endsWith(alias)) continue;
+      const numeric = name.slice(0, name.length - alias.length).trim();
+      if (NUMERIC_VALUE.test(numeric)) return `${numeric}${unit}`;
+    }
+  }
+  if (NUMERIC_VALUE.test(name)) return `${name}${units[0]}`;
+  return name;
+}
+
+function canonicalVoltage(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const plain = text.match(/^(\d+(?:\.\d+)?)\s*[vV]$/);
+  if (plain) return `${plain[1]}V`;
+  const prefixed = text.match(/^(\d+(?:\.\d+)?)\s*([kKmMuU])[vV]$/);
+  if (prefixed) return `${prefixed[1]}${prefixed[2].toLowerCase()}V`;
+  return text;
+}
+
+function canonicalTolerance(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  let normalized = text.replace(/^\+\s*\/\s*-/, '±').replace(/^\+\s*-\s*/, '±');
+  normalized = normalized.replace(/^±\s*/, '±');
+  const percent = normalized.match(/^±?(\d+(?:\.\d+)?)\s*%$/);
+  if (percent) return `±${percent[1]}%`;
+  const pf = normalized.match(/^±(\d+(?:\.\d+)?)\s*pf$/i);
+  if (pf) return `±${pf[1]}pF`;
+  return text;
+}
+
+function rememberFieldOption(field, rawValue, at = new Date().toISOString()) {
+  const value = String(rawValue ?? '').trim();
+  if (!value) return;
+  stmt.insertFieldOption.run(field, value, at);
+}
+
+function rememberFieldOptions(payload, at) {
+  for (const field of OPTION_FIELDS) rememberFieldOption(field, payload[field], at);
+}
+
+function listFieldOptions() {
+  const result = { package: [], voltage: [], tolerance: [] };
+  for (const row of stmt.listFieldOptions.all()) {
+    if (Array.isArray(result[row.field])) result[row.field].push(row.value);
+  }
+  return result;
+}
+
+/** 启动时修正历史仓位中的手工单位/大小写写法，并回填下拉参数选项。 */
+function normalizeExistingSlotData() {
+  const rows = db
+    .prepare('SELECT set_id, position, category, name, package, voltage, tolerance FROM slots')
+    .all();
+  const update = db.prepare(
+    'UPDATE slots SET name = ?, voltage = ?, tolerance = ? WHERE set_id = ? AND position = ?',
+  );
+  const now = new Date().toISOString();
+  let changed = 0;
+  for (const row of rows) {
+    const name = canonicalValuedName(row.category, row.name);
+    const voltage = canonicalVoltage(row.voltage);
+    const tolerance = canonicalTolerance(row.tolerance);
+    if (name !== row.name || voltage !== row.voltage || tolerance !== row.tolerance) {
+      update.run(name, voltage, tolerance, row.set_id, row.position);
+      changed += 1;
+    }
+    rememberFieldOptions({ package: row.package, voltage, tolerance }, now);
+  }
+  if (changed > 0) {
+    console.log(`[the-ic] 已规范 ${changed} 个仓位的单位与参数写法`);
+  }
+}
+
 migrateLegacyIfNeeded();
 createSchema();
 prepareStatements();
 seedIfEmpty();
+normalizeExistingSlotData();
 
 /* ------------------------------- 存储集 ------------------------------- */
 
@@ -1045,6 +1162,7 @@ export function createSlot(setId, position, input) {
     }
     const payload = normalizePayload(input);
     const now = new Date().toISOString();
+    rememberFieldOptions(payload, now);
     stmt.insertSlot.run(
       setId,
       position,
@@ -1091,6 +1209,7 @@ export function updateSlot(setId, position, input) {
     const existing = rowToSlot(existingRow);
     const payload = normalizePayload(input, existing);
     const now = new Date().toISOString();
+    rememberFieldOptions(payload, now);
     stmt.updateSlot.run(
       payload.category,
       payload.name,
