@@ -1,0 +1,812 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import './styles.css';
+import { ApiError, api } from './api';
+import type {
+  ActivityItem,
+  InventoryStats,
+  SearchCommitTarget,
+  SearchTarget,
+  Slot,
+  SlotPayload,
+  StatusFilter,
+  StorageSet,
+  ToastMessage,
+} from './types';
+import {
+  computeStats,
+  makeEmptySlot,
+  makeEmptySlots,
+  pad2,
+  slotToPayload,
+  suggestSetName,
+} from './lib/format';
+import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
+import { Inspector } from './components/Inspector';
+import { QuickAddModal } from './components/QuickAddModal';
+import { SearchBox } from './components/SearchBox';
+import { SetDialog } from './components/SetDialog';
+import { SetSwitcher } from './components/SetSwitcher';
+import { Toast } from './components/Toast';
+import { BrandMark, PanelIcon, PlusIcon } from './components/Icons';
+
+const ACTIVE_SET_KEY = 'the-ic.activeSetId';
+const EMPTY_SLOTS: Slot[] = [];
+
+const isNarrowViewport = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia('(max-width: 1024px)').matches;
+
+const isPhoneViewport = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches;
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return '操作失败，请稍后重试';
+}
+
+function sortSets(list: StorageSet[]): StorageSet[] {
+  return [...list].sort((a, b) => a.order - b.order || a.id - b.id);
+}
+
+function LoadingScreen() {
+  return (
+    <div className="state-screen" role="status">
+      <span className="spinner spinner-lg" aria-hidden="true" />
+      <p>正在载入存储集与仓位数据…</p>
+    </div>
+  );
+}
+
+function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="state-screen" role="alert">
+      <div className="state-icon" aria-hidden="true">
+        !
+      </div>
+      <h2>无法读取仓位数据</h2>
+      <p>{message}</p>
+      <button type="button" className="btn btn-primary" onClick={onRetry}>
+        重新加载
+      </button>
+    </div>
+  );
+}
+
+export default function App() {
+  const [sets, setSets] = useState<StorageSet[]>([]);
+  const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
+  const [currentSetId, setCurrentSetId] = useState<number | null>(null);
+  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [activityVersion, setActivityVersion] = useState(0);
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+
+  const [selectedPos, setSelectedPos] = useState<number | null>(null);
+  const [previewPos, setPreviewPos] = useState<number | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [panelOpen, setPanelOpen] = useState<boolean>(() => !isNarrowViewport());
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [searching, setSearching] = useState(false);
+
+  const [quickAdd, setQuickAdd] = useState<{ position: number | null; key: number } | null>(null);
+  const [setDialog, setSetDialog] = useState<{ mode: 'create' | 'rename'; key: number } | null>(
+    null,
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [setDialogError, setSetDialogError] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const toastIdRef = useRef(0);
+  const canvasRef = useRef<CanvasHandle>(null);
+  const currentSetIdRef = useRef<number | null>(null);
+  const setsRef = useRef<StorageSet[]>([]);
+  const switchingTimerRef = useRef<number | null>(null);
+
+  /* ----------------------------- 派生数据 ----------------------------- */
+
+  const counts = useMemo<Record<number, number>>(() => {
+    const result: Record<number, number> = {};
+    for (const set of sets) {
+      const list = slotsBySet[set.id] ?? [];
+      result[set.id] = list.reduce((sum, slot) => sum + (slot.occupied ? 1 : 0), 0);
+    }
+    return result;
+  }, [sets, slotsBySet]);
+
+  const setsWithCounts = useMemo<StorageSet[]>(
+    () => sets.map((set) => ({ ...set, occupied: counts[set.id] ?? set.occupied })),
+    [sets, counts],
+  );
+  setsRef.current = setsWithCounts;
+  currentSetIdRef.current = currentSetId;
+
+  const currentSet = useMemo(
+    () => setsWithCounts.find((set) => set.id === currentSetId) ?? null,
+    [setsWithCounts, currentSetId],
+  );
+  const currentSlots = currentSetId !== null ? slotsBySet[currentSetId] ?? EMPTY_SLOTS : EMPTY_SLOTS;
+  const stats = useMemo<InventoryStats>(() => computeStats(currentSlots), [currentSlots]);
+  const selectedSlot = useMemo(
+    () => (selectedPos !== null ? currentSlots.find((slot) => slot.position === selectedPos) ?? null : null),
+    [currentSlots, selectedPos],
+  );
+
+  /* ----------------------------- Toast ----------------------------- */
+
+  const showToast = useCallback(
+    (input: string | Omit<ToastMessage, 'id'>, tone: ToastMessage['tone'] = 'default') => {
+      toastIdRef.current += 1;
+      const next: ToastMessage =
+        typeof input === 'string'
+          ? { id: toastIdRef.current, message: input, tone }
+          : { id: toastIdRef.current, ...input };
+      setToast(next);
+    },
+    [],
+  );
+
+  const dismissToast = useCallback(() => setToast(null), []);
+  const refreshActivity = useCallback(() => setActivityVersion((value) => value + 1), []);
+
+  /* ----------------------------- 初始载入与活动日志 ----------------------------- */
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const data = await api.bootstrap();
+      if (!data.sets || data.sets.length === 0) {
+        throw new Error('没有可用的存储集');
+      }
+      const normalized: Record<number, Slot[]> = {};
+      for (const [key, list] of Object.entries(data.slotsBySet ?? {})) {
+        normalized[Number(key)] = list;
+      }
+
+      let storedId: number | null = null;
+      try {
+        const raw = window.localStorage.getItem(ACTIVE_SET_KEY);
+        if (raw) storedId = Number(raw);
+      } catch {
+        storedId = null;
+      }
+      const sorted = sortSets(data.sets);
+      const active = sorted.find((set) => set.id === storedId) ?? sorted[0];
+
+      setSets(sorted);
+      setSlotsBySet(normalized);
+      currentSetIdRef.current = active.id;
+      setCurrentSetId(active.id);
+      setSelectedPos(null);
+      setPreviewPos(null);
+      setEditing(false);
+      setStatusFilter('all');
+      setActivity([]);
+      setActivityVersion((value) => value + 1);
+      setLoading(false);
+    } catch (error) {
+      setLoadError(getErrorMessage(error));
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  useEffect(() => {
+    if (loading || loadError || currentSetId === null) return;
+    let cancelled = false;
+    api
+      .listActivity(currentSetId, 6)
+      .then((list) => {
+        if (!cancelled) setActivity(list);
+      })
+      .catch(() => {
+        if (!cancelled) setActivity([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentSetId, activityVersion, loading, loadError]);
+
+  /* ----------------------------- 存储集切换与管理 ----------------------------- */
+
+  const showSwitching = useCallback(() => {
+    if (switchingTimerRef.current !== null) window.clearTimeout(switchingTimerRef.current);
+    setSwitching(true);
+    switchingTimerRef.current = window.setTimeout(() => {
+      setSwitching(false);
+      switchingTimerRef.current = null;
+    }, 320);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (switchingTimerRef.current !== null) window.clearTimeout(switchingTimerRef.current);
+    },
+    [],
+  );
+
+  const switchSet = useCallback((setId: number, options: { fit?: boolean } = {}) => {
+    const { fit = true } = options;
+    if (currentSetIdRef.current === setId) return;
+    if (!setsRef.current.some((set) => set.id === setId)) return;
+
+    currentSetIdRef.current = setId;
+    setCurrentSetId(setId);
+    setSelectedPos(null);
+    setPreviewPos(null);
+    setEditing(false);
+    setFormError(null);
+    setStatusFilter('all');
+    setActivity([]);
+    try {
+      window.localStorage.setItem(ACTIVE_SET_KEY, String(setId));
+    } catch {
+      /* localStorage 不可用时忽略 */
+    }
+    if (fit) {
+      showSwitching();
+      canvasRef.current?.fit(false);
+    }
+  }, [showSwitching]);
+
+  const handleSetSwitch = useCallback(
+    (setId: number) => switchSet(setId, { fit: true }),
+    [switchSet],
+  );
+
+  const openCreateSet = useCallback(() => {
+    setSetDialogError(null);
+    setFormError(null);
+    setSubmitting(false);
+    setSetDialog({ mode: 'create', key: Date.now() });
+  }, []);
+
+  const openRenameSet = useCallback(() => {
+    setSetDialogError(null);
+    setFormError(null);
+    setSubmitting(false);
+    setSetDialog({ mode: 'rename', key: Date.now() });
+  }, []);
+
+  const closeSetDialog = useCallback(() => {
+    if (submitting) return;
+    setSetDialog(null);
+    setSetDialogError(null);
+  }, [submitting]);
+
+  const handleSetDialogSubmit = useCallback(
+    async (name: string, note: string) => {
+      if (!setDialog) return;
+      setSubmitting(true);
+      setSetDialogError(null);
+      try {
+        if (setDialog.mode === 'create') {
+          const created = await api.createSet(name, note);
+          setSets((previous) => sortSets([...previous, created]));
+          setSlotsBySet((previous) => ({ ...previous, [created.id]: makeEmptySlots(created.total) }));
+          setSetDialog(null);
+          currentSetIdRef.current = created.id;
+          setCurrentSetId(created.id);
+          setSelectedPos(null);
+          setPreviewPos(null);
+          setEditing(false);
+          setStatusFilter('all');
+          setActivity([]);
+          try {
+            window.localStorage.setItem(ACTIVE_SET_KEY, String(created.id));
+          } catch {
+            /* ignore */
+          }
+          canvasRef.current?.fit(false);
+          showToast(`已创建并切换到存储集「${created.name}」`, 'success');
+        } else if (currentSetId !== null) {
+          const updated = await api.updateSet(currentSetId, { name, note });
+          setSets((previous) =>
+            sortSets(previous.map((set) => (set.id === updated.id ? updated : set))),
+          );
+          setSetDialog(null);
+          refreshActivity();
+          showToast(`存储集已保存为「${updated.name}」`, 'success');
+        }
+      } catch (error) {
+        setSetDialogError(getErrorMessage(error));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [setDialog, currentSetId, refreshActivity, showToast],
+  );
+
+  const handleSetDelete = useCallback(async () => {
+    if (!setDialog || setDialog.mode !== 'rename' || currentSetId === null) return;
+    setSubmitting(true);
+    setSetDialogError(null);
+    try {
+      const removed = await api.deleteSet(currentSetId);
+      const remaining = sortSets(setsRef.current.filter((set) => set.id !== removed.id));
+      if (remaining.length === 0) {
+        throw new Error('至少需要保留一个存储集');
+      }
+      setsRef.current = remaining;
+      setSets(remaining);
+      setSlotsBySet((previous) => {
+        const next = { ...previous };
+        delete next[removed.id];
+        return next;
+      });
+      setSetDialog(null);
+      switchSet(remaining[0].id, { fit: true });
+      showToast(`已删除空存储集「${removed.name}」`, 'default');
+    } catch (error) {
+      setSetDialogError(getErrorMessage(error));
+    } finally {
+      setSubmitting(false);
+    }
+  }, [setDialog, currentSetId, switchSet, showToast]);
+
+  /* ----------------------------- 仓位更新 ----------------------------- */
+
+  const updateSlotInSet = useCallback((setId: number, updated: Slot) => {
+    setSlotsBySet((previous) => {
+      const list = previous[setId];
+      if (!list) return previous;
+      return {
+        ...previous,
+        [setId]: list.map((slot) => (slot.position === updated.position ? updated : slot)),
+      };
+    });
+  }, []);
+
+  const openQuickAdd = useCallback((position: number | null) => {
+    setFormError(null);
+    setSubmitting(false);
+    setQuickAdd({ position, key: Date.now() });
+  }, []);
+
+  const closeQuickAdd = useCallback(() => {
+    if (submitting) return;
+    setQuickAdd(null);
+    setFormError(null);
+  }, [submitting]);
+
+  const handleCellSelect = useCallback((slot: Slot) => {
+    setPreviewPos(null);
+    setFormError(null);
+    setEditing(false);
+    setSelectedPos(slot.position);
+    setPanelOpen(true);
+    if (!slot.occupied) {
+      setSubmitting(false);
+      setQuickAdd({ position: slot.position, key: Date.now() });
+    }
+  }, []);
+
+  const handleCanvasSelect = useCallback(
+    (slot: Slot | null) => {
+      if (!slot) {
+        setSelectedPos(null);
+        setPreviewPos(null);
+        setEditing(false);
+        setFormError(null);
+        if (isNarrowViewport()) setPanelOpen(false);
+        return;
+      }
+      handleCellSelect(slot);
+    },
+    [handleCellSelect],
+  );
+
+  const handleCellEdit = useCallback((slot: Slot) => {
+    if (!slot.occupied) return;
+    setPreviewPos(null);
+    setFormError(null);
+    setSelectedPos(slot.position);
+    setEditing(true);
+    setPanelOpen(true);
+  }, []);
+
+  const handleStartEdit = useCallback(() => {
+    setFormError(null);
+    setEditing(true);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditing(false);
+    setFormError(null);
+  }, []);
+
+  const handleInspectorDeselect = useCallback(() => {
+    setSelectedPos(null);
+    setEditing(false);
+    setFormError(null);
+    if (isNarrowViewport()) setPanelOpen(false);
+  }, []);
+
+  const handleClosePanel = useCallback(() => setPanelOpen(false), []);
+  const togglePanel = useCallback(() => setPanelOpen((value) => !value), []);
+
+  const handleQuickAddSubmit = useCallback(
+    async (position: number, payload: SlotPayload) => {
+      if (currentSetId === null) return;
+      const setId = currentSetId;
+      setSubmitting(true);
+      setFormError(null);
+      try {
+        const created = await api.createSlot(setId, position, payload);
+        updateSlotInSet(setId, created);
+        setQuickAdd(null);
+        setSelectedPos(position);
+        setPreviewPos(null);
+        setEditing(false);
+        const narrow = isNarrowViewport();
+        setPanelOpen(!narrow);
+        refreshActivity();
+        showToast(`仓位 #${pad2(position)} 已入库 · ${created.name}`, 'success');
+        canvasRef.current?.focusPosition(position, {
+          minZoom: 1.05,
+          centerYRatio: narrow ? 0.52 : 0.54,
+          reveal: 'smart',
+        });
+      } catch (error) {
+        setFormError(getErrorMessage(error));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [currentSetId, refreshActivity, showToast, updateSlotInSet],
+  );
+
+  const handleSaveEdit = useCallback(
+    async (payload: SlotPayload) => {
+      if (currentSetId === null || selectedPos === null) return;
+      const setId = currentSetId;
+      const position = selectedPos;
+      setSubmitting(true);
+      setFormError(null);
+      try {
+        const updated = await api.updateSlot(setId, position, payload);
+        updateSlotInSet(setId, updated);
+        setEditing(false);
+        refreshActivity();
+        showToast(`仓位 #${pad2(position)} 已保存`, 'success');
+      } catch (error) {
+        setFormError(getErrorMessage(error));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [currentSetId, selectedPos, refreshActivity, showToast, updateSlotInSet],
+  );
+
+  const handleDeleteSlot = useCallback(async () => {
+    if (currentSetId === null || !selectedSlot || !selectedSlot.occupied) return;
+    const setId = currentSetId;
+    const position = selectedSlot.position;
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const removed = await api.deleteSlot(setId, position);
+      updateSlotInSet(setId, makeEmptySlot(position));
+      setEditing(false);
+      refreshActivity();
+
+      const restorePayload = slotToPayload(removed);
+      showToast({
+        message: `已清空仓位 #${pad2(position)} · ${removed.name}`,
+        tone: 'default',
+        actionLabel: '撤销',
+        duration: 7000,
+        onAction: () => {
+          void (async () => {
+            try {
+              const restored = await api.createSlot(setId, position, restorePayload);
+              updateSlotInSet(setId, restored);
+              refreshActivity();
+              if (currentSetIdRef.current === setId) {
+                setSelectedPos(position);
+                setEditing(false);
+                setPanelOpen(!isNarrowViewport());
+                canvasRef.current?.focusPosition(position, {
+                  minZoom: 1.05,
+                  centerYRatio: 0.52,
+                  reveal: 'smart',
+                });
+              }
+              showToast(`已恢复仓位 #${pad2(position)} · ${restored.name}`, 'success');
+            } catch (error) {
+              showToast(getErrorMessage(error), 'error');
+            }
+          })();
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessage(error);
+      setFormError(message);
+      showToast(message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }, [currentSetId, selectedSlot, refreshActivity, showToast, updateSlotInSet]);
+
+  const handleCloneSlot = useCallback(async () => {
+    if (currentSetId === null || !selectedSlot || !selectedSlot.occupied) return;
+    const setId = currentSetId;
+    const source = selectedSlot;
+    const list = slotsBySet[setId] ?? [];
+    const ordered = [...list.slice(source.position), ...list.slice(0, source.position)];
+    const target = ordered.find((slot) => !slot.occupied);
+    if (!target) {
+      showToast('当前存储集没有空仓位可复制', 'warn');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const created = await api.createSlot(setId, target.position, slotToPayload(source));
+      updateSlotInSet(setId, created);
+      const narrow = isNarrowViewport();
+      setSelectedPos(target.position);
+      setEditing(false);
+      setPanelOpen(!narrow);
+      refreshActivity();
+      showToast(`已复制到仓位 #${pad2(target.position)} · ${created.name}`, 'success');
+      canvasRef.current?.focusPosition(target.position, {
+        minZoom: 1.05,
+        centerYRatio: narrow ? 0.52 : 0.54,
+        reveal: 'smart',
+      });
+    } catch (error) {
+      showToast(getErrorMessage(error), 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  }, [currentSetId, selectedSlot, slotsBySet, refreshActivity, showToast, updateSlotInSet]);
+
+  /* ----------------------------- 搜索联动 ----------------------------- */
+
+  const handleSearchPreview = useCallback(
+    (target: SearchTarget | null) => {
+      if (!target) {
+        setPreviewPos(null);
+        return;
+      }
+      if (target.setId !== currentSetIdRef.current) {
+        switchSet(target.setId, { fit: false });
+      }
+      setPreviewPos(target.position);
+      const phone = isPhoneViewport();
+      canvasRef.current?.focusPosition(target.position, {
+        minZoom: 1.22,
+        centerYRatio: phone ? 0.68 : 0.58,
+      });
+    },
+    [switchSet],
+  );
+
+  const handleSearchCommit = useCallback(
+    (target: SearchCommitTarget) => {
+      setPreviewPos(null);
+      setFormError(null);
+      setEditing(false);
+      if (target.setId !== currentSetIdRef.current) {
+        switchSet(target.setId, { fit: false });
+      }
+      setSelectedPos(target.slot.position);
+      const narrow = isNarrowViewport();
+      setPanelOpen(!narrow);
+      canvasRef.current?.focusPosition(target.slot.position, {
+        minZoom: 1.22,
+        centerYRatio: narrow ? 0.56 : 0.52,
+        reveal: 'smart',
+      });
+    },
+    [switchSet],
+  );
+
+  /* ----------------------------- 全局快捷键与窗口变化 ----------------------------- */
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (quickAdd || setDialog || loading || loadError || editing) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key.toLowerCase() === 'n') {
+        if (stats.empty === 0) {
+          showToast('当前存储集已满，请先清空仓位或切换存储集', 'warn');
+          return;
+        }
+        event.preventDefault();
+        openQuickAdd(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [quickAdd, setDialog, loading, loadError, editing, stats.empty, openQuickAdd, showToast]);
+
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 1024px)');
+    const handleChange = (event: MediaQueryListEvent) => {
+      if (!event.matches) setPanelOpen(true);
+    };
+    media.addEventListener('change', handleChange);
+    return () => media.removeEventListener('change', handleChange);
+  }, []);
+
+  /* ----------------------------- 渲染 ----------------------------- */
+
+  const headerSetName = currentSet?.name ?? '';
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="brand" aria-label="THE IC 10 × 10 元器件仓位库">
+          <span className="brand-mark" aria-hidden="true">
+            <BrandMark size={16} />
+          </span>
+          <span className="brand-text">
+            <span className="brand-name">THE IC</span>
+            <span className="brand-sub">10 × 10 元器件仓位库</span>
+          </span>
+        </div>
+
+        <SetSwitcher
+          sets={setsWithCounts}
+          currentSetId={currentSetId}
+          counts={counts}
+          disabled={loading || Boolean(loadError) || setsWithCounts.length === 0}
+          onSwitch={handleSetSwitch}
+          onCreate={openCreateSet}
+          onRename={openRenameSet}
+        />
+
+        <div className="header-center">
+          <SearchBox
+            sets={setsWithCounts}
+            currentSetId={currentSetId}
+            currentSetName={headerSetName}
+            slotsBySet={slotsBySet}
+            suspended={loading || quickAdd !== null || setDialog !== null}
+            onPreview={handleSearchPreview}
+            onCommit={handleSearchCommit}
+            onSearchingChange={setSearching}
+          />
+        </div>
+
+        <div className="header-right">
+          <div className="occ-mini" title="当前存储集已用仓位">
+            <span className="occ-mini-label">已用</span>
+            <span className="occ-bar" aria-hidden="true">
+              <i style={{ width: `${loading ? 0 : stats.occupied}%` }} />
+            </span>
+            <span className="occ-num">
+              {loading ? '—' : stats.occupied}
+              <small>/{stats.total || 100}</small>
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-quick-add"
+            onClick={() => openQuickAdd(null)}
+            disabled={loading || Boolean(loadError) || !currentSet || stats.empty === 0}
+            title={
+              !loading && currentSet && stats.empty === 0
+                ? '当前存储集已满'
+                : '快速入库一个新元器件 (N)'
+            }
+          >
+            <PlusIcon size={14} />
+            <span className="btn-label-full">快速入库</span>
+            <span className="btn-label-short">入库</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost icon-btn header-panel-toggle"
+            onClick={togglePanel}
+            aria-label="打开或关闭仓位面板"
+            aria-pressed={panelOpen}
+            title="仓位面板"
+          >
+            <PanelIcon size={18} />
+          </button>
+        </div>
+      </header>
+
+      <main className="main">
+        {loading ? (
+          <LoadingScreen />
+        ) : loadError ? (
+          <ErrorScreen message={loadError} onRetry={() => void loadAll()} />
+        ) : currentSet ? (
+          <>
+            <GridCanvas
+              ref={canvasRef}
+              slots={currentSlots}
+              selectedPos={selectedPos}
+              previewPos={previewPos}
+              statusFilter={statusFilter}
+              searching={searching}
+              suspended={quickAdd !== null || setDialog !== null}
+              busy={switching}
+              onSelect={handleCanvasSelect}
+              onEditRequest={handleCellEdit}
+              onFilterChange={setStatusFilter}
+            />
+            <button
+              type="button"
+              className={`inspector-backdrop${panelOpen ? ' is-open' : ''}`}
+              aria-label="关闭仓位面板"
+              tabIndex={-1}
+              onClick={handleClosePanel}
+            />
+            <Inspector
+              open={panelOpen}
+              currentSet={currentSet}
+              selectedSlot={selectedSlot}
+              editing={editing}
+              submitting={submitting}
+              formError={formError}
+              activity={activity}
+              stats={stats}
+              statusFilter={statusFilter}
+              onFilterChange={setStatusFilter}
+              onEdit={handleStartEdit}
+              onCancelEdit={handleCancelEdit}
+              onSave={handleSaveEdit}
+              onDelete={handleDeleteSlot}
+              onClone={handleCloneSlot}
+              onQuickAdd={(position) => openQuickAdd(position)}
+              onDeselect={handleInspectorDeselect}
+              onClosePanel={handleClosePanel}
+            />
+          </>
+        ) : null}
+      </main>
+
+      {quickAdd && currentSet && (
+        <QuickAddModal
+          key={quickAdd.key}
+          slots={currentSlots}
+          currentSetName={currentSet.name}
+          initialPosition={quickAdd.position}
+          submitting={submitting}
+          error={formError}
+          onSubmit={handleQuickAddSubmit}
+          onClearError={() => setFormError(null)}
+          onClose={closeQuickAdd}
+        />
+      )}
+
+      {setDialog && (
+        <SetDialog
+          key={setDialog.key}
+          mode={setDialog.mode}
+          set={currentSet}
+          setsCount={setsWithCounts.length}
+          suggestedName={suggestSetName(setsWithCounts)}
+          submitting={submitting}
+          error={setDialogError}
+          onSubmit={handleSetDialogSubmit}
+          onDelete={handleSetDelete}
+          onClose={closeSetDialog}
+        />
+      )}
+
+      {toast && <Toast toast={toast} onDismiss={dismissToast} />}
+    </div>
+  );
+}
