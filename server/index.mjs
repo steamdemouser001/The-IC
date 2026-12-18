@@ -17,6 +17,7 @@ import {
   listSets,
   listSlots,
   moveSet,
+  moveSlot,
   redoLast,
   undoLast,
   updateSet,
@@ -182,6 +183,16 @@ app.delete('/api/sets/:setId/slots/:position', (req, res) => {
     removed: deleteSlot(setId, position),
     history: getHistoryState(),
   });
+});
+
+app.post('/api/sets/:setId/slots/:position/move', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  const to = req.body?.to;
+  if (!Number.isInteger(to) || to < 1 || to > SLOT_COUNT) {
+    throw new HttpError(400, '目标仓位编号必须在 1–100 之间', { field: 'to' });
+  }
+  res.json(moveSlot(setId, position, to));
 });
 
 app.get('/api/sets/:setId/activity', (req, res) => {

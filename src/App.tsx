@@ -23,8 +23,10 @@ import {
   slotToPayload,
   suggestSetName,
 } from './lib/format';
+import { EditSlotModal } from './components/EditSlotModal';
 import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
 import { Inspector } from './components/Inspector';
+import { MoveSlotModal } from './components/MoveSlotModal';
 import { QuickAddModal } from './components/QuickAddModal';
 import { SearchBox } from './components/SearchBox';
 import { SetDialog } from './components/SetDialog';
@@ -113,12 +115,13 @@ export default function App() {
 
   const [selectedPos, setSelectedPos] = useState<number | null>(null);
   const [previewPos, setPreviewPos] = useState<number | null>(null);
-  const [editing, setEditing] = useState(false);
   const [panelOpen, setPanelOpen] = useState<boolean>(() => !isNarrowViewport());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searching, setSearching] = useState(false);
 
   const [quickAdd, setQuickAdd] = useState<{ position: number | null; key: number } | null>(null);
+  const [editModal, setEditModal] = useState<{ position: number; key: number } | null>(null);
+  const [moveModal, setMoveModal] = useState<{ position: number; key: number } | null>(null);
   const [setDialog, setSetDialog] = useState<{ mode: 'create' | 'rename'; key: number } | null>(
     null,
   );
@@ -160,6 +163,14 @@ export default function App() {
   const selectedSlot = useMemo(
     () => (selectedPos !== null ? currentSlots.find((slot) => slot.position === selectedPos) ?? null : null),
     [currentSlots, selectedPos],
+  );
+  const editTargetSlot = useMemo(
+    () => (editModal ? currentSlots.find((slot) => slot.position === editModal.position) ?? null : null),
+    [currentSlots, editModal],
+  );
+  const moveSourceSlot = useMemo(
+    () => (moveModal ? currentSlots.find((slot) => slot.position === moveModal.position) ?? null : null),
+    [currentSlots, moveModal],
   );
 
   /* ----------------------------- Toast ----------------------------- */
@@ -208,7 +219,8 @@ export default function App() {
       setCurrentSetId(active.id);
       setSelectedPos(null);
       setPreviewPos(null);
-      setEditing(false);
+      setEditModal(null);
+      setMoveModal(null);
       setStatusFilter('all');
       setActivity([]);
       setActivityVersion((value) => value + 1);
@@ -266,7 +278,8 @@ export default function App() {
     setCurrentSetId(setId);
     setSelectedPos(null);
     setPreviewPos(null);
-    setEditing(false);
+    setEditModal(null);
+    setMoveModal(null);
     setFormError(null);
     setStatusFilter('all');
     setActivity([]);
@@ -322,7 +335,8 @@ export default function App() {
           setCurrentSetId(created.id);
           setSelectedPos(null);
           setPreviewPos(null);
-          setEditing(false);
+          setEditModal(null);
+          setMoveModal(null);
           setStatusFilter('all');
           setActivity([]);
           try {
@@ -429,7 +443,6 @@ export default function App() {
   const handleCellSelect = useCallback((slot: Slot) => {
     setPreviewPos(null);
     setFormError(null);
-    setEditing(false);
     setSelectedPos(slot.position);
     setPanelOpen(true);
     if (!slot.occupied) {
@@ -443,7 +456,6 @@ export default function App() {
       if (!slot) {
         setSelectedPos(null);
         setPreviewPos(null);
-        setEditing(false);
         setFormError(null);
         if (isNarrowViewport()) setPanelOpen(false);
         return;
@@ -453,28 +465,35 @@ export default function App() {
     [handleCellSelect],
   );
 
-  const handleCellEdit = useCallback((slot: Slot) => {
+  const openEditSlot = useCallback((slot: Slot) => {
     if (!slot.occupied) return;
     setPreviewPos(null);
     setFormError(null);
+    setSubmitting(false);
     setSelectedPos(slot.position);
-    setEditing(true);
-    setPanelOpen(true);
+    setEditModal({ position: slot.position, key: Date.now() });
   }, []);
+
+  const handleCellEdit = useCallback(
+    (slot: Slot) => {
+      openEditSlot(slot);
+    },
+    [openEditSlot],
+  );
 
   const handleStartEdit = useCallback(() => {
-    setFormError(null);
-    setEditing(true);
-  }, []);
+    if (!selectedSlot || !selectedSlot.occupied) return;
+    openEditSlot(selectedSlot);
+  }, [selectedSlot, openEditSlot]);
 
-  const handleCancelEdit = useCallback(() => {
-    setEditing(false);
+  const closeEditModal = useCallback(() => {
+    if (submitting) return;
+    setEditModal(null);
     setFormError(null);
-  }, []);
+  }, [submitting]);
 
   const handleInspectorDeselect = useCallback(() => {
     setSelectedPos(null);
-    setEditing(false);
     setFormError(null);
     if (isNarrowViewport()) setPanelOpen(false);
   }, []);
@@ -499,7 +518,8 @@ export default function App() {
         setQuickAdd(null);
         setSelectedPos(position);
         setPreviewPos(null);
-        setEditing(false);
+        setEditModal(null);
+        setMoveModal(null);
         const narrow = isNarrowViewport();
         setPanelOpen(!narrow);
         refreshActivity();
@@ -520,9 +540,9 @@ export default function App() {
 
   const handleSaveEdit = useCallback(
     async (payload: SlotPayload) => {
-      if (currentSetId === null || selectedPos === null) return;
+      if (currentSetId === null || !editModal) return;
       const setId = currentSetId;
-      const position = selectedPos;
+      const position = editModal.position;
       setSubmitting(true);
       setFormError(null);
       try {
@@ -533,7 +553,7 @@ export default function App() {
         );
         setHistory(nextHistory);
         updateSlotInSet(setId, updated);
-        setEditing(false);
+        setEditModal(null);
         refreshActivity();
         showToast(`仓位 #${pad2(position)} 已保存`, 'success');
       } catch (error) {
@@ -542,7 +562,7 @@ export default function App() {
         setSubmitting(false);
       }
     },
-    [currentSetId, selectedPos, refreshActivity, showToast, updateSlotInSet],
+    [currentSetId, editModal, refreshActivity, showToast, updateSlotInSet],
   );
 
   const handleDeleteSlot = useCallback(async () => {
@@ -555,7 +575,8 @@ export default function App() {
       const { removed, history: nextHistory } = await api.deleteSlot(setId, position);
       setHistory(nextHistory);
       updateSlotInSet(setId, makeEmptySlot(position));
-      setEditing(false);
+      setEditModal(null);
+      setMoveModal(null);
       refreshActivity();
 
       const restorePayload = slotToPayload(removed);
@@ -577,7 +598,8 @@ export default function App() {
               refreshActivity();
               if (currentSetIdRef.current === setId) {
                 setSelectedPos(position);
-                setEditing(false);
+                setEditModal(null);
+                setMoveModal(null);
                 setPanelOpen(!isNarrowViewport());
                 canvasRef.current?.focusPosition(position, {
                   minZoom: 1.05,
@@ -601,44 +623,67 @@ export default function App() {
     }
   }, [currentSetId, selectedSlot, refreshActivity, showToast, updateSlotInSet]);
 
-  const handleCloneSlot = useCallback(async () => {
-    if (currentSetId === null || !selectedSlot || !selectedSlot.occupied) return;
-    const setId = currentSetId;
-    const source = selectedSlot;
-    const list = slotsBySet[setId] ?? [];
-    const ordered = [...list.slice(source.position), ...list.slice(0, source.position)];
-    const target = ordered.find((slot) => !slot.occupied);
-    if (!target) {
-      showToast('当前存储集没有空仓位可复制', 'warn');
-      return;
-    }
+  const openMoveSlot = useCallback(() => {
+    if (!selectedSlot || !selectedSlot.occupied) return;
+    setFormError(null);
+    setSubmitting(false);
+    setMoveModal({ position: selectedSlot.position, key: Date.now() });
+  }, [selectedSlot]);
 
-    setSubmitting(true);
-    try {
-      const { slot: created, history: nextHistory } = await api.createSlot(
-        setId,
-        target.position,
-        slotToPayload(source),
-      );
-      setHistory(nextHistory);
-      updateSlotInSet(setId, created);
-      const narrow = isNarrowViewport();
-      setSelectedPos(target.position);
-      setEditing(false);
-      setPanelOpen(!narrow);
-      refreshActivity();
-      showToast(`已复制到仓位 #${pad2(target.position)} · ${created.name}`, 'success');
-      canvasRef.current?.focusPosition(target.position, {
-        minZoom: 1.05,
-        centerYRatio: narrow ? 0.52 : 0.54,
-        reveal: 'smart',
-      });
-    } catch (error) {
-      showToast(getErrorMessage(error), 'error');
-    } finally {
-      setSubmitting(false);
-    }
-  }, [currentSetId, selectedSlot, slotsBySet, refreshActivity, showToast, updateSlotInSet]);
+  const closeMoveModal = useCallback(() => {
+    if (submitting) return;
+    setMoveModal(null);
+    setFormError(null);
+  }, [submitting]);
+
+  const handleMoveSubmit = useCallback(
+    async (targetPosition: number) => {
+      if (currentSetId === null || !moveModal) return;
+      const setId = currentSetId;
+      const sourcePosition = moveModal.position;
+      setSubmitting(true);
+      setFormError(null);
+      try {
+        const { from, to, slot: moved, history: nextHistory } = await api.moveSlot(
+          setId,
+          sourcePosition,
+          targetPosition,
+        );
+        setHistory(nextHistory);
+        setSlotsBySet((previous) => {
+          const list = previous[setId];
+          if (!list) return previous;
+          return {
+            ...previous,
+            [setId]: list.map((slot) =>
+              slot.position === from
+                ? makeEmptySlot(from)
+                : slot.position === to
+                  ? moved
+                  : slot,
+            ),
+          };
+        });
+        setMoveModal(null);
+        setSelectedPos(to);
+        setPreviewPos(null);
+        const narrow = isNarrowViewport();
+        setPanelOpen(!narrow);
+        refreshActivity();
+        showToast(`已将 #${pad2(from)} 迁移到 #${pad2(to)} · ${moved.name}`, 'success');
+        canvasRef.current?.focusPosition(to, {
+          minZoom: 1.05,
+          centerYRatio: narrow ? 0.52 : 0.54,
+          reveal: 'smart',
+        });
+      } catch (error) {
+        setFormError(getErrorMessage(error));
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [currentSetId, moveModal, refreshActivity, showToast],
+  );
 
   /* ----------------------------- 操作回撤 ----------------------------- */
 
@@ -663,7 +708,8 @@ export default function App() {
     setSlotsBySet(normalized);
     setHistory(payload.history ?? EMPTY_HISTORY);
     setCurrentSetId(targetSet.id);
-    setEditing(false);
+    setEditModal(null);
+    setMoveModal(null);
     setFormError(null);
     setPreviewPos(null);
     if (setChanged) {
@@ -685,7 +731,8 @@ export default function App() {
       if (
         historyBusy ||
         submitting ||
-        editing ||
+        editModal ||
+        moveModal ||
         quickAdd ||
         setDialog ||
         loading ||
@@ -712,7 +759,8 @@ export default function App() {
     [
       historyBusy,
       submitting,
-      editing,
+      editModal,
+      moveModal,
       quickAdd,
       setDialog,
       loading,
@@ -757,7 +805,8 @@ export default function App() {
     (target: SearchCommitTarget) => {
       setPreviewPos(null);
       setFormError(null);
-      setEditing(false);
+      setEditModal(null);
+      setMoveModal(null);
       if (target.setId !== currentSetIdRef.current) {
         switchSet(target.setId, { fit: false });
       }
@@ -778,7 +827,7 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (quickAdd || setDialog || loading || loadError || editing) return;
+      if (quickAdd || editModal || moveModal || setDialog || loading || loadError) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -800,7 +849,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quickAdd, setDialog, loading, loadError, editing, stats.empty, openQuickAdd, showToast]);
+  }, [quickAdd, editModal, moveModal, setDialog, loading, loadError, stats.empty, openQuickAdd, showToast]);
 
   useEffect(() => {
     if (!(typeof window !== 'undefined')) return;
@@ -818,10 +867,11 @@ export default function App() {
       }
       if (
         quickAdd ||
+        editModal ||
+        moveModal ||
         setDialog ||
         loading ||
         loadError ||
-        editing ||
         submitting ||
         historyBusy
       ) {
@@ -844,10 +894,11 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleHistoryKey);
   }, [
     quickAdd,
+    editModal,
+    moveModal,
     setDialog,
     loading,
     loadError,
-    editing,
     submitting,
     historyBusy,
     history.canUndo,
@@ -870,10 +921,11 @@ export default function App() {
   const historyLocked =
     loading ||
     Boolean(loadError) ||
-    editing ||
     submitting ||
     historyBusy ||
     quickAdd !== null ||
+    editModal !== null ||
+    moveModal !== null ||
     setDialog !== null;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
@@ -909,7 +961,13 @@ export default function App() {
             currentSetId={currentSetId}
             currentSetName={headerSetName}
             slotsBySet={slotsBySet}
-            suspended={loading || quickAdd !== null || setDialog !== null}
+            suspended={
+              loading ||
+              quickAdd !== null ||
+              editModal !== null ||
+              moveModal !== null ||
+              setDialog !== null
+            }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
             onSearchingChange={setSearching}
@@ -996,9 +1054,7 @@ export default function App() {
               open={panelOpen}
               currentSet={currentSet}
               selectedSlot={selectedSlot}
-              editing={editing}
               submitting={submitting}
-              formError={formError}
               activity={activity}
               history={history}
               historyBusy={historyBusy || historyLocked}
@@ -1008,10 +1064,8 @@ export default function App() {
               onUndo={handleUndo}
               onRedo={handleRedo}
               onEdit={handleStartEdit}
-              onCancelEdit={handleCancelEdit}
-              onSave={handleSaveEdit}
               onDelete={handleDeleteSlot}
-              onClone={handleCloneSlot}
+              onMove={openMoveSlot}
               onQuickAdd={(position) => openQuickAdd(position)}
               onDeselect={handleInspectorDeselect}
               onClosePanel={handleClosePanel}
@@ -1030,7 +1084,12 @@ export default function App() {
               previewPos={previewPos}
               statusFilter={statusFilter}
               searching={searching}
-              suspended={quickAdd !== null || setDialog !== null}
+              suspended={
+                quickAdd !== null ||
+                editModal !== null ||
+                moveModal !== null ||
+                setDialog !== null
+              }
               busy={switching}
               onSelect={handleCanvasSelect}
               onEditRequest={handleCellEdit}
@@ -1051,6 +1110,32 @@ export default function App() {
           onSubmit={handleQuickAddSubmit}
           onClearError={() => setFormError(null)}
           onClose={closeQuickAdd}
+        />
+      )}
+
+      {editModal && currentSet && editTargetSlot && editTargetSlot.occupied && (
+        <EditSlotModal
+          key={editModal.key}
+          slot={editTargetSlot}
+          currentSetName={currentSet.name}
+          submitting={submitting}
+          error={formError}
+          onSubmit={handleSaveEdit}
+          onClose={closeEditModal}
+        />
+      )}
+
+      {moveModal && currentSet && moveSourceSlot && moveSourceSlot.occupied && (
+        <MoveSlotModal
+          key={moveModal.key}
+          slots={currentSlots}
+          source={moveSourceSlot}
+          currentSetName={currentSet.name}
+          submitting={submitting}
+          error={formError}
+          onSubmit={handleMoveSubmit}
+          onClearError={() => setFormError(null)}
+          onClose={closeMoveModal}
         />
       )}
 

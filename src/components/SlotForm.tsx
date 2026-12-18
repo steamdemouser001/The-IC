@@ -7,6 +7,8 @@ import {
   EDITABLE_STATUSES,
   PACKAGE_SUGGESTIONS,
   STATUS_META,
+  TOLERANCE_OPTIONS,
+  VOLTAGE_OPTIONS,
 } from '../data/meta';
 import { parseTagsInput } from '../lib/format';
 import { CategoryIcon } from './Icons';
@@ -24,6 +26,8 @@ interface SlotFormProps {
 interface FormState {
   category: Category;
   name: string;
+  nameValue: string;
+  nameUnit: string;
   value: string;
   package: string;
   voltage: string;
@@ -34,11 +38,62 @@ interface FormState {
   tags: string;
 }
 
+const UNIT_ALIASES: Record<string, string[]> = {
+  Ω: ['ω', 'ohm', 'r'],
+  kΩ: ['kω', 'kohm', 'k'],
+  MΩ: ['mω', 'mohm', 'm'],
+  pF: ['pf'],
+  nF: ['nf'],
+  µF: ['µf', 'μf', 'uf'],
+};
+
+const NUMERIC_PATTERN = /^\d+(?:\.\d+)?$/;
+
+/** 把“10kΩ / 4.7µF”这类名称解析为数值与单位，便于再次编辑。 */
+function parseValuedName(
+  category: Category,
+  rawName: string,
+): { value: string; unit: string } | null {
+  const units = CATEGORY_META[category].valueUnits;
+  if (!units) return null;
+  const name = rawName.trim();
+  if (!name) return null;
+
+  const lower = name.toLowerCase();
+  const ordered = [...units].sort((a, b) => b.length - a.length);
+  for (const unit of ordered) {
+    const aliases = UNIT_ALIASES[unit] ?? [unit.toLowerCase()];
+    for (const alias of aliases) {
+      if (!lower.endsWith(alias)) continue;
+      const numeric = name.slice(0, name.length - alias.length).trim();
+      if (NUMERIC_PATTERN.test(numeric)) {
+        return { value: numeric, unit };
+      }
+    }
+  }
+  if (NUMERIC_PATTERN.test(name)) {
+    return { value: name, unit: units[0] };
+  }
+  return null;
+}
+
+function optionList(options: string[], current: string): string[] {
+  const value = current.trim();
+  if (!value || options.includes(value)) return options;
+  return [value, ...options];
+}
+
+function normalizeNumericInput(value: string): string {
+  return value.trim().replace(/^0+(?=\d)/, '');
+}
+
 function initialState(initial?: SlotPayload | null): FormState {
   if (!initial) {
     return {
       category: 'resistor',
       name: '',
+      nameValue: '',
+      nameUnit: CATEGORY_META.resistor.valueUnits?.[0] ?? '',
       value: '',
       package: '',
       voltage: '',
@@ -49,9 +104,12 @@ function initialState(initial?: SlotPayload | null): FormState {
       tags: '',
     };
   }
+  const parsed = parseValuedName(initial.category, initial.name);
   return {
     category: initial.category,
     name: initial.name,
+    nameValue: parsed?.value ?? '',
+    nameUnit: parsed?.unit ?? CATEGORY_META[initial.category].valueUnits?.[0] ?? '',
     value: initial.value,
     package: initial.package,
     voltage: initial.voltage,
@@ -93,8 +151,45 @@ export function SlotForm({
   }
 
   const categoryMeta = CATEGORY_META[form.category];
+  const valueUnits = categoryMeta.valueUnits;
+  const isValued = Boolean(valueUnits && valueUnits.length > 0);
   const quantityValue = form.quantity.trim();
   const isZeroQuantity = quantityValue !== '' && Number(quantityValue) === 0;
+  const previewValue = normalizeNumericInput(form.nameValue);
+  const namePreview = `${previewValue || '数值'}${form.nameUnit}`;
+
+  const handleCategoryChange = (next: Category) => {
+    if (next === form.category) return;
+    setForm((previous) => {
+      const previousMeta = CATEGORY_META[previous.category];
+      const nextMeta = CATEGORY_META[next];
+      let name = previous.name;
+      let nameValue = previous.nameValue;
+      let nameUnit = previous.nameUnit;
+
+      if (previousMeta.valueUnits && !nextMeta.valueUnits) {
+        const numeric = normalizeNumericInput(previous.nameValue);
+        name = numeric ? `${numeric}${previous.nameUnit}` : previous.name;
+      }
+      if (nextMeta.valueUnits) {
+        if (previousMeta.valueUnits) {
+          nameUnit = nextMeta.valueUnits[0];
+        } else {
+          const parsed = parseValuedName(next, previous.name);
+          if (parsed) {
+            nameValue = parsed.value;
+            nameUnit = parsed.unit;
+          } else {
+            const trimmed = previous.name.trim();
+            nameValue = NUMERIC_PATTERN.test(trimmed) ? trimmed : '';
+            nameUnit = nextMeta.valueUnits[0];
+          }
+        }
+      }
+      return { ...previous, category: next, name, nameValue, nameUnit };
+    });
+    setLocalError(null);
+  };
 
   const handleQuantityChange = (value: string) => {
     setForm((previous) => ({
@@ -114,11 +209,25 @@ export function SlotForm({
     event.preventDefault();
     if (submitting) return;
 
-    const name = form.name.trim();
-    if (!name) {
-      setLocalError('请填写名称 / 主标识（例如 10kΩ、100nF 或 AO3400）');
-      nameRef.current?.focus();
-      return;
+    let name: string;
+    if (isValued && valueUnits) {
+      const numeric = normalizeNumericInput(form.nameValue);
+      if (!NUMERIC_PATTERN.test(numeric)) {
+        setLocalError(
+          `请填写${categoryMeta.valueLabel ?? '标称值'}（非负数字，例如 10 或 4.7）`,
+        );
+        nameRef.current?.focus();
+        return;
+      }
+      const unit = valueUnits.includes(form.nameUnit) ? form.nameUnit : valueUnits[0];
+      name = `${numeric}${unit}`;
+    } else {
+      name = form.name.trim();
+      if (!name) {
+        setLocalError('请填写名称 / 主标识（例如 10kΩ、100nF 或 AO3400）');
+        nameRef.current?.focus();
+        return;
+      }
     }
 
     const rawQuantity = form.quantity.trim();
@@ -179,7 +288,7 @@ export function SlotForm({
                 className={`cat-option${form.category === category ? ' is-active' : ''}`}
                 aria-pressed={form.category === category}
                 disabled={submitting}
-                onClick={() => update('category', category)}
+                onClick={() => handleCategoryChange(category)}
               >
                 <CategoryIcon category={category} size={15} />
                 <span>{CATEGORY_META[category].label}</span>
@@ -188,26 +297,71 @@ export function SlotForm({
           </div>
         </div>
 
-        <label className="field" htmlFor={`${uid}-name`}>
-          <span className="field-label">
-            名称 / 主标识
-            <em className="required">必填</em>
-          </span>
-          <input
-            ref={nameRef}
-            id={`${uid}-name`}
-            className="input"
-            type="text"
-            value={form.name}
-            maxLength={80}
-            placeholder={`如 ${categoryMeta.namePlaceholder.replace(/^如\s*/, '')}`}
-            autoComplete="off"
-            autoFocus={autoFocusName}
-            disabled={submitting}
-            onChange={(event) => update('name', event.target.value)}
-          />
-          <span className="field-hint">显示在格子里的主标题，建议填写阻值 / 容值 / 型号。</span>
-        </label>
+        {isValued && valueUnits ? (
+          <div className="field">
+            <label className="field-label" htmlFor={`${uid}-name-value`}>
+              {categoryMeta.valueLabel ?? '标称值'}
+              <em className="required">必填</em>
+            </label>
+            <div className="value-unit-row">
+              <input
+                ref={nameRef}
+                id={`${uid}-name-value`}
+                className="input"
+                type="text"
+                inputMode="decimal"
+                value={form.nameValue}
+                maxLength={12}
+                placeholder="如 10 或 4.7"
+                autoComplete="off"
+                autoFocus={autoFocusName}
+                disabled={submitting}
+                onChange={(event) => update('nameValue', event.target.value)}
+              />
+              <span className="select-wrap value-unit-select">
+                <select
+                  id={`${uid}-name-unit`}
+                  className="select"
+                  aria-label={`${categoryMeta.valueLabel ?? '标称值'}单位`}
+                  value={form.nameUnit}
+                  disabled={submitting}
+                  onChange={(event) => update('nameUnit', event.target.value)}
+                >
+                  {valueUnits.map((unit) => (
+                    <option key={unit} value={unit}>
+                      {unit}
+                    </option>
+                  ))}
+                </select>
+              </span>
+            </div>
+            <span className="field-hint">
+              名称固定带单位，将生成「{namePreview}」；可切换{' '}
+              {valueUnits.join(' / ')} 数量级。
+            </span>
+          </div>
+        ) : (
+          <label className="field" htmlFor={`${uid}-name`}>
+            <span className="field-label">
+              名称 / 主标识
+              <em className="required">必填</em>
+            </span>
+            <input
+              ref={nameRef}
+              id={`${uid}-name`}
+              className="input"
+              type="text"
+              value={form.name}
+              maxLength={80}
+              placeholder={`如 ${categoryMeta.namePlaceholder.replace(/^如\s*/, '')}`}
+              autoComplete="off"
+              autoFocus={autoFocusName}
+              disabled={submitting}
+              onChange={(event) => update('name', event.target.value)}
+            />
+            <span className="field-hint">显示在格子里的主标题，建议填写型号或名称。</span>
+          </label>
+        )}
 
         <div className="form-row">
           <label className="field" htmlFor={`${uid}-value`}>
@@ -230,62 +384,71 @@ export function SlotForm({
           <label className="field" htmlFor={`${uid}-package`}>
             <span className="field-label">
               封装
-              <span className="optional">选填</span>
+              <span className="optional">下拉选择</span>
             </span>
-            <input
-              id={`${uid}-package`}
-              className="input"
-              type="text"
-              list={`${uid}-packages`}
-              value={form.package}
-              maxLength={24}
-              placeholder="如 0603"
-              autoComplete="off"
-              disabled={submitting}
-              onChange={(event) => update('package', event.target.value)}
-            />
+            <span className="select-wrap">
+              <select
+                id={`${uid}-package`}
+                className="select"
+                value={form.package}
+                disabled={submitting}
+                onChange={(event) => update('package', event.target.value)}
+              >
+                <option value="">未填写</option>
+                {optionList(PACKAGE_SUGGESTIONS, form.package).map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </span>
           </label>
         </div>
-        <datalist id={`${uid}-packages`}>
-          {PACKAGE_SUGGESTIONS.map((item) => (
-            <option key={item} value={item} />
-          ))}
-        </datalist>
 
         <div className="form-row">
           <label className="field" htmlFor={`${uid}-voltage`}>
             <span className="field-label">
               耐压
-              <span className="optional">选填</span>
+              <span className="optional">下拉选择</span>
             </span>
-            <input
-              id={`${uid}-voltage`}
-              className="input"
-              type="text"
-              value={form.voltage}
-              maxLength={24}
-              placeholder="如 16V"
-              autoComplete="off"
-              disabled={submitting}
-              onChange={(event) => update('voltage', event.target.value)}
-            />
+            <span className="select-wrap">
+              <select
+                id={`${uid}-voltage`}
+                className="select"
+                value={form.voltage}
+                disabled={submitting}
+                onChange={(event) => update('voltage', event.target.value)}
+              >
+                <option value="">未填写</option>
+                {optionList(VOLTAGE_OPTIONS, form.voltage).map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </span>
           </label>
           <label className="field" htmlFor={`${uid}-tolerance`}>
             <span className="field-label">
               误差
-              <span className="optional">选填</span>
+              <span className="optional">下拉选择</span>
             </span>
-            <input
-              id={`${uid}-tolerance`}
-              className="input"
-              type="text"
-              value={form.tolerance}
-              maxLength={24}
-              placeholder="如 ±1%"
-              autoComplete="off"
-              disabled={submitting}
-              onChange={(event) => update('tolerance', event.target.value)}
-            />
+            <span className="select-wrap">
+              <select
+                id={`${uid}-tolerance`}
+                className="select"
+                value={form.tolerance}
+                disabled={submitting}
+                onChange={(event) => update('tolerance', event.target.value)}
+              >
+                <option value="">未填写</option>
+                {optionList(TOLERANCE_OPTIONS, form.tolerance).map((item) => (
+                  <option key={item} value={item}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </span>
           </label>
         </div>
 

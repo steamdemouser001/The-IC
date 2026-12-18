@@ -2736,6 +2736,76 @@ mark {
   color: var(--muted);
 }
 
+.quick-pos-meta-inline {
+  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.move-scroll {
+  gap: 10px;
+}
+
+.move-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 8px;
+}
+
+.move-summary-label {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ink-soft);
+}
+
+.move-source-chip {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.move-arrow {
+  flex: none;
+  font-size: 13px;
+  color: var(--faint);
+}
+
+.move-coord {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.value-unit-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.value-unit-row .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.value-unit-select {
+  flex: none;
+  width: 84px;
+}
+
+.value-unit-select .select {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
 .slot-form,
 .set-form {
   flex: 1;
@@ -3539,6 +3609,15 @@ mark {
 
   .quick-pos-row {
     padding: 9px 16px;
+  }
+
+  .move-summary .quick-pos-select {
+    flex-basis: calc(100% - 60px);
+    min-width: 0;
+  }
+
+  .move-summary {
+    gap: 6px;
   }
 
   .quick-pos-next {

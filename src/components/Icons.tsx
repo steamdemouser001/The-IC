@@ -161,6 +161,14 @@ export function CopyIcon({ size = 16, className }: IconProps) {
   );
 }
 
+export function MoveIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 12h14M13 7l5 5-5 5M20 5v14" />
+    </svg>
+  );
+}
+
 export function TrashIcon({ size = 16, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>

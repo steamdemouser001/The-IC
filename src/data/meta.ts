@@ -7,6 +7,10 @@ export interface CategoryMeta {
   pinyin: string;
   namePlaceholder: string;
   valuePlaceholder: string;
+  /** 该类别使用“数值 + 数量级单位”录入时的可选单位，首项为默认单位 */
+  valueUnits?: string[];
+  /** 带单位数值字段的标题，如“阻值”“容值” */
+  valueLabel?: string;
 }
 
 export const CATEGORY_ORDER: Category[] = [
@@ -29,6 +33,8 @@ export const CATEGORY_META: Record<Category, CategoryMeta> = {
     pinyin: 'dianzu',
     namePlaceholder: '如 10kΩ',
     valuePlaceholder: '如 精密薄膜电阻（选填）',
+    valueUnits: ['Ω', 'kΩ', 'MΩ'],
+    valueLabel: '阻值',
   },
   capacitor: {
     label: '电容',
@@ -37,6 +43,8 @@ export const CATEGORY_META: Record<Category, CategoryMeta> = {
     pinyin: 'dianrong',
     namePlaceholder: '如 100nF',
     valuePlaceholder: '如 X7R 陶瓷电容（选填）',
+    valueUnits: ['pF', 'nF', 'µF'],
+    valueLabel: '容值',
   },
   diode: {
     label: '二极管',
@@ -112,19 +120,71 @@ export const STATUS_META: Record<
 };
 
 export const PACKAGE_SUGGESTIONS = [
+  '01005',
   '0201',
   '0402',
   '0603',
   '0805',
   '1206',
   '1210',
-  'SOD-323',
+  '1812',
+  '2010',
+  '2512',
   'SOD-123',
-  'SOT-23',
-  'SOT-89',
+  'SOD-323',
+  'SOD-523',
   'SMA',
   'SMB',
   'SMC',
+  'SOT-23',
+  'SOT-23-5',
+  'SOT-89',
+  'SOT-223',
   'DIP-8',
+  'DIP-16',
+  'LQFP-48',
+  'QFN-32',
   '2.54mm',
+  '3.5mm',
+];
+
+export const VOLTAGE_OPTIONS = [
+  '2.5V',
+  '3.3V',
+  '4V',
+  '5V',
+  '6.3V',
+  '10V',
+  '12V',
+  '16V',
+  '25V',
+  '35V',
+  '50V',
+  '63V',
+  '100V',
+  '160V',
+  '200V',
+  '250V',
+  '400V',
+  '450V',
+  '630V',
+  '1000V',
+];
+
+export const TOLERANCE_OPTIONS = [
+  '±0.01%',
+  '±0.02%',
+  '±0.05%',
+  '±0.1%',
+  '±0.25%',
+  '±0.5%',
+  '±1%',
+  '±2%',
+  '±5%',
+  '±10%',
+  '±20%',
+  '±0.1pF',
+  '±0.25pF',
+  '±0.5pF',
+  '±1pF',
 ];

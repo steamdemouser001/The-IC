@@ -121,6 +121,17 @@ export const api = {
     );
   },
 
+  moveSlot: async (
+    setId: number,
+    from: number,
+    to: number,
+  ): Promise<{ from: number; to: number; slot: Slot; history: HistoryState }> => {
+    return request<{ from: number; to: number; slot: Slot; history: HistoryState }>(
+      `/api/sets/${setId}/slots/${from}/move`,
+      jsonOptions('POST', { to }),
+    );
+  },
+
   deleteSlot: async (
     setId: number,
     position: number,

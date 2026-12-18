@@ -4,7 +4,6 @@ import type {
   HistoryState,
   InventoryStats,
   Slot,
-  SlotPayload,
   StatusFilter,
   StorageSet,
 } from '../types';
@@ -20,29 +19,25 @@ import {
   formatQty,
   pad2,
   positionToCoord,
-  slotToPayload,
 } from '../lib/format';
 import {
   CategoryIcon,
   CloseIcon,
-  CopyIcon,
   DownloadIcon,
   EditIcon,
+  MoveIcon,
   PlusIcon,
   RedoIcon,
   SetsIcon,
   TrashIcon,
   UndoIcon,
 } from './Icons';
-import { SlotForm } from './SlotForm';
 
 interface InspectorProps {
   open: boolean;
   currentSet: StorageSet;
   selectedSlot: Slot | null;
-  editing: boolean;
   submitting: boolean;
-  formError: string | null;
   activity: ActivityItem[];
   history: HistoryState;
   historyBusy: boolean;
@@ -52,10 +47,8 @@ interface InspectorProps {
   onUndo: () => void;
   onRedo: () => void;
   onEdit: () => void;
-  onCancelEdit: () => void;
-  onSave: (payload: SlotPayload) => void;
   onDelete: () => void;
-  onClone: () => void;
+  onMove: () => void;
   onQuickAdd: (position: number) => void;
   onDeselect: () => void;
   onClosePanel: () => void;
@@ -65,9 +58,7 @@ export function Inspector({
   open,
   currentSet,
   selectedSlot,
-  editing,
   submitting,
-  formError,
   activity,
   history,
   historyBusy,
@@ -77,10 +68,8 @@ export function Inspector({
   onUndo,
   onRedo,
   onEdit,
-  onCancelEdit,
-  onSave,
   onDelete,
-  onClone,
+  onMove,
   onQuickAdd,
   onDeselect,
   onClosePanel,
@@ -90,18 +79,12 @@ export function Inspector({
 
   useEffect(() => {
     setConfirmDelete(false);
-  }, [selectedPosition, editing]);
+  }, [selectedPosition]);
 
-  const isEditing = editing && Boolean(selectedSlot?.occupied);
-  const headerLabel = isEditing
-    ? `编辑仓位 #${pad2(selectedSlot?.position ?? 0)}`
-    : selectedSlot
-      ? `仓位 #${pad2(selectedSlot.position)}`
-      : '仓位概览';
+  const headerLabel = selectedSlot ? `仓位 #${pad2(selectedSlot.position)}` : '仓位概览';
 
   const handleHeaderClose = () => {
-    if (isEditing) onCancelEdit();
-    else if (selectedSlot) onDeselect();
+    if (selectedSlot) onDeselect();
     else onClosePanel();
   };
 
@@ -119,8 +102,8 @@ export function Inspector({
             type="button"
             className="icon-btn"
             onClick={handleHeaderClose}
-            aria-label={isEditing ? '取消编辑，返回仓位详情' : '返回仓位概览'}
-            title={isEditing ? '取消编辑' : '返回概览'}
+            aria-label="返回仓位概览"
+            title="返回概览"
           >
             <CloseIcon size={16} />
           </button>
@@ -137,17 +120,7 @@ export function Inspector({
         )}
       </div>
 
-      {isEditing && selectedSlot ? (
-        <SlotForm
-          key={`edit-${selectedSlot.position}`}
-          initial={slotToPayload(selectedSlot)}
-          submitLabel="保存修改"
-          submitting={submitting}
-          error={formError}
-          onSubmit={onSave}
-          onCancel={onCancelEdit}
-        />
-      ) : selectedSlot ? (
+      {selectedSlot ? (
         selectedSlot.occupied ? (
           <>
             <div className="inspector-body">
@@ -197,12 +170,12 @@ export function Inspector({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={onClone}
+                      onClick={onMove}
                       disabled={submitting}
-                      title="把该元器件复制到当前存储集的下一个空位"
+                      title="把该元器件迁移到当前存储集的指定空仓位"
                     >
-                      <CopyIcon size={14} />
-                      复制到空位
+                      <MoveIcon size={14} />
+                      迁移
                     </button>
                     <button
                       type="button"

@@ -506,6 +506,18 @@ function applyOperation(op, mode) {
       }
       break;
     }
+    case 'slot.move': {
+      if (!setExists()) fail('所属存储集已不存在');
+      if (!before || !after) fail('迁移数据不完整');
+      const expectedPos = mode === 'undo' ? after.position : before.position;
+      const nextPos = mode === 'undo' ? before.position : after.position;
+      const movingRow = stmt.getSlotRow.get(setId, expectedPos);
+      if (!movingRow) fail(`仓位 #${pad(expectedPos)} 当前为空`);
+      if (stmt.getSlotRow.get(setId, nextPos)) fail(`仓位 #${pad(nextPos)} 已被占用`);
+      stmt.deleteSlot.run(setId, expectedPos);
+      insertSlotSnapshot(setId, target);
+      break;
+    }
     case 'set.create': {
       const snap = after;
       if (mode === 'undo') {
@@ -1136,6 +1148,68 @@ export function deleteSlot(setId, position) {
     });
     logActivity(setId, set.name, 'delete', position, label, now);
     return removed;
+  });
+}
+
+export function moveSlot(setId, fromPosition, toPosition) {
+  assertSetId(setId);
+  assertPosition(fromPosition);
+  assertPosition(toPosition);
+  if (fromPosition === toPosition) {
+    throw new HttpError(400, '目标仓位不能与源仓位相同', { field: 'to' });
+  }
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const sourceRow = stmt.getSlotRow.get(setId, fromPosition);
+    if (!sourceRow) {
+      throw new HttpError(404, `仓位 #${pad(fromPosition)} 当前为空，无法迁移`);
+    }
+    if (stmt.getSlotRow.get(setId, toPosition)) {
+      throw new HttpError(409, `仓位 #${pad(toPosition)} 已有元器件，请选择空仓位`, {
+        field: 'to',
+      });
+    }
+
+    const before = snapshotSlotRow(sourceRow);
+    const movedName = sourceRow.name;
+    const now = new Date().toISOString();
+    stmt.deleteSlot.run(setId, fromPosition);
+    stmt.insertSlot.run(
+      setId,
+      toPosition,
+      sourceRow.category,
+      sourceRow.name,
+      sourceRow.value,
+      sourceRow.package,
+      sourceRow.voltage,
+      sourceRow.tolerance,
+      sourceRow.quantity,
+      sourceRow.status,
+      sourceRow.note,
+      sourceRow.tags,
+      sourceRow.created_at,
+      now,
+    );
+    const afterRow = stmt.getSlotRow.get(setId, toPosition);
+    const after = snapshotSlotRow(afterRow);
+    const label = `迁移 #${pad(fromPosition)} → #${pad(toPosition)} · ${movedName}`;
+    recordOperation({
+      kind: 'slot.move',
+      label,
+      setId,
+      setName: set.name,
+      position: fromPosition,
+      before,
+      after,
+      at: now,
+    });
+    logActivity(setId, set.name, 'move', toPosition, label, now);
+    return {
+      from: fromPosition,
+      to: toPosition,
+      slot: getSlot(setId, toPosition),
+      history: getHistoryState(),
+    };
   });
 }
 
