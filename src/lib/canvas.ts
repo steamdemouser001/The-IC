@@ -6,7 +6,7 @@ export const BASE_GAP = 8;
 /** 10×10 网格在 zoom=1 时的总边长（含间隙） */
 export const GRID_SIZE = GRID_COLS * BASE_CELL + (GRID_COLS - 1) * BASE_GAP;
 
-export const MIN_ZOOM = 0.32;
+export const MIN_ZOOM = 0.22;
 export const MAX_ZOOM = 3;
 export const MAX_FIT_ZOOM = 1.35;
 
