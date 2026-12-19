@@ -1,5 +1,12 @@
 import type {
   ActivityItem,
+  AdminActivityItem,
+  AdminCreateUserPayload,
+  AdminOverview,
+  AdminUpdateUserPayload,
+  AdminUser,
+  AuthUser,
+  BackupInfo,
   BootstrapData,
   CategoryDef,
   HistoryActionResponse,
@@ -21,10 +28,18 @@ export class ApiError extends Error {
   }
 }
 
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/** 注册全局 401 处理（未登录或会话过期时触发）；传入 null 可取消注册。 */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, options);
+    response = await fetch(url, { credentials: 'same-origin', ...options });
   } catch {
     throw new ApiError('无法连接到服务，请确认后端已启动后重试', 0);
   }
@@ -37,6 +52,9 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
+    if (response.status === 401 && url !== '/api/auth/login') {
+      unauthorizedHandler?.();
+    }
     const body = (data ?? {}) as { error?: string; fields?: { field?: string } };
     throw new ApiError(
       body.error || `请求失败（${response.status}）`,
@@ -59,6 +77,65 @@ interface SlotMutationResult {
 }
 
 export const api = {
+  /* ----------------------------- 认证 ----------------------------- */
+
+  authMe: () => request<{ user: AuthUser }>('/api/auth/me'),
+
+  login: (username: string, password: string) =>
+    request<{ user: AuthUser }>(
+      '/api/auth/login',
+      jsonOptions('POST', { username, password }),
+    ),
+
+  logout: async (): Promise<{ ok: true }> => {
+    try {
+      return await request<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        return { ok: true };
+      }
+      throw error;
+    }
+  },
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: true }>(
+      '/api/auth/change-password',
+      jsonOptions('POST', { currentPassword, newPassword }),
+    ),
+
+  /* ----------------------------- 管理员 ----------------------------- */
+
+  adminOverview: () => request<{ overview: AdminOverview }>('/api/admin/overview'),
+
+  adminListUsers: () => request<{ users: AdminUser[] }>('/api/admin/users'),
+
+  adminCreateUser: (payload: AdminCreateUserPayload) =>
+    request<{ user: AdminUser }>('/api/admin/users', jsonOptions('POST', payload)),
+
+  adminUpdateUser: (id: number, payload: AdminUpdateUserPayload) =>
+    request<{ user: AdminUser }>(
+      `/api/admin/users/${id}`,
+      jsonOptions('PATCH', payload),
+    ),
+
+  adminDeleteUser: (id: number) =>
+    request<{ removed: AdminUser; ok: true }>(`/api/admin/users/${id}`, {
+      method: 'DELETE',
+    }),
+
+  adminActivity: (limit = 100) =>
+    request<{ activity: AdminActivityItem[] }>(`/api/admin/activity?limit=${limit}`),
+
+  adminListBackups: () => request<{ backups: BackupInfo[] }>('/api/admin/backups'),
+
+  adminCreateBackup: () =>
+    request<{ backup: BackupInfo; backups: BackupInfo[] }>('/api/admin/backups', {
+      method: 'POST',
+    }),
+
+  /* ----------------------------- 仓位库 ----------------------------- */
+
   bootstrap: () => request<BootstrapData>('/api/bootstrap'),
 
   createSet: async (

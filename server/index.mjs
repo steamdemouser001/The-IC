@@ -27,7 +27,36 @@ import {
   updateSet,
   updateSlot,
   dbPath,
+  closeDb,
+  getSystemStats,
 } from './db.mjs';
+import {
+  ensureInitialAdmin,
+  requireAuth,
+  requireAdmin,
+  loginWithPassword,
+  revokeSessionFromRequest,
+  getCurrentUser,
+  changePassword,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  cleanupExpiredSessions,
+  cleanupLoginFailures,
+  listAdminUsers,
+  createUserByAdmin,
+  updateUserByAdmin,
+  deleteUserByAdmin,
+  getAdminOverview,
+  listAdminActivity,
+} from './auth.mjs';
+import {
+  listBackups,
+  createBackup,
+  resolveBackupDownload,
+  autoBackupEnabled,
+  safeCreateBackup,
+  startBackupTimer,
+} from './backups.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, '../dist');
@@ -42,8 +71,39 @@ const STATUS_LABELS = {
   empty: '空位',
 };
 
+const CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
+function resolveTrustProxy(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return 'loopback';
+  const value = String(raw).trim();
+  const lower = value.toLowerCase();
+  if (lower === 'true') return true;
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === '1') return 1;
+  if (/^\d+$/.test(lower)) return Number(lower);
+  return value;
+}
+
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', resolveTrustProxy(process.env.IC_TRUST_PROXY));
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader(
+    'Permissions-Policy',
+    'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+  );
+  res.setHeader('Content-Security-Policy', CSP);
+  if (req.path === '/api' || req.path.startsWith('/api/')) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+  next();
+});
+
 app.use(express.json({ limit: '128kb' }));
 
 function parsePosition(raw) {
@@ -68,6 +128,17 @@ function parseSetId(raw) {
   return id;
 }
 
+function parseUserId(raw) {
+  if (!/^\d{1,9}$/.test(raw)) {
+    throw new HttpError(400, '用户编号不正确');
+  }
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id < 1) {
+    throw new HttpError(400, '用户编号不正确');
+  }
+  return id;
+}
+
 function parseCategoryKey(raw) {
   const key = String(raw ?? '').trim();
   if (!key || key.length > 64 || !/^[a-zA-Z0-9_-]+$/.test(key)) {
@@ -81,15 +152,37 @@ function csvCell(value) {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+/* --------------------------------- 公共接口 --------------------------------- */
+
 app.get('/api/health', (_req, res) => {
-  const sets = listSets();
-  res.json({
-    ok: true,
-    sets: sets.length,
-    slotsPerSet: SLOT_COUNT,
-    occupied: sets.reduce((sum, set) => sum + set.occupied, 0),
-    time: new Date().toISOString(),
-  });
+  res.json({ ok: true, time: new Date().toISOString() });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const result = loginWithPassword(req, req.body ?? {});
+  res.setHeader(
+    'Set-Cookie',
+    buildSessionCookie(req, result.token, result.maxAgeSeconds),
+  );
+  res.json({ user: result.user });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  revokeSessionFromRequest(req);
+  res.setHeader('Set-Cookie', buildClearSessionCookie(req));
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  res.json({ user: getCurrentUser(req) });
+});
+
+/* ------------------------------ 以下接口需登录 ------------------------------ */
+
+app.use('/api', requireAuth);
+
+app.post('/api/auth/change-password', (req, res) => {
+  res.json(changePassword(req, req.body ?? {}));
 });
 
 /* ------------------------------- 存储集 ------------------------------- */
@@ -287,9 +380,67 @@ app.get('/api/sets/:setId/export.csv', (req, res) => {
   res.send(csv);
 });
 
+/* ------------------------------ 管理员接口 ------------------------------ */
+
+app.use('/api/admin', requireAdmin);
+
+app.get('/api/admin/overview', (_req, res) => {
+  res.json({ overview: getAdminOverview() });
+});
+
+app.get('/api/admin/users', (_req, res) => {
+  res.json({ users: listAdminUsers() });
+});
+
+app.post('/api/admin/users', (req, res) => {
+  const user = createUserByAdmin(req.body ?? {});
+  res.status(201).json({ user });
+});
+
+app.patch('/api/admin/users/:id', (req, res) => {
+  const id = parseUserId(req.params.id);
+  const user = updateUserByAdmin(req.user.id, id, req.body ?? {});
+  res.json({ user });
+});
+
+app.delete('/api/admin/users/:id', (req, res) => {
+  const id = parseUserId(req.params.id);
+  const removed = deleteUserByAdmin(req.user.id, id);
+  res.json({ removed, ok: true });
+});
+
+app.get('/api/admin/activity', (req, res) => {
+  const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+  res.json({ activity: listAdminActivity(limit) });
+});
+
+app.get('/api/admin/backups', (_req, res) => {
+  res.json({ backups: listBackups() });
+});
+
+app.post('/api/admin/backups', (_req, res) => {
+  const backup = createBackup();
+  res.status(201).json({ backup, backups: listBackups() });
+});
+
+app.get('/api/admin/backups/:name/download', (req, res, next) => {
+  const resolved = resolveBackupDownload(req.params.name);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${resolved.name}"`);
+  res.setHeader('Content-Length', String(resolved.sizeBytes));
+  const stream = fs.createReadStream(resolved.path);
+  stream.on('error', (error) => {
+    if (!res.headersSent) next(error);
+    else res.destroy(error);
+  });
+  stream.pipe(res);
+});
+
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: '接口不存在' });
 });
+
+/* ------------------------------- 静态页面 ------------------------------- */
 
 if (fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(
@@ -312,13 +463,17 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
   });
 }
 
+/* ------------------------------- 错误处理 ------------------------------- */
+
 app.use((err, _req, res, next) => {
   if (res.headersSent) {
     next(err);
     return;
   }
   if (err instanceof HttpError) {
-    res.status(err.status).json({ error: err.message, fields: err.fields });
+    const body = { error: err.message };
+    if (err.fields !== undefined) body.fields = err.fields;
+    res.status(err.status).json(body);
     return;
   }
   if (err?.type === 'entity.parse.failed') {
@@ -329,7 +484,10 @@ app.use((err, _req, res, next) => {
     res.status(413).json({ error: '请求体过大' });
     return;
   }
-  if (String(err?.message ?? '').includes('UNIQUE constraint failed: sets.name')) {
+  if (
+    String(err?.message ?? '').includes('UNIQUE constraint failed: sets.name') ||
+    String(err?.message ?? '').includes('UNIQUE constraint failed: sets.user_id, sets.name')
+  ) {
     res.status(409).json({ error: '已存在同名存储集', fields: { field: 'name' } });
     return;
   }
@@ -337,12 +495,55 @@ app.use((err, _req, res, next) => {
   res.status(500).json({ error: '服务器内部错误，请稍后重试' });
 });
 
+/* -------------------------------- 启动流程 -------------------------------- */
+
+let adminInit;
+try {
+  adminInit = ensureInitialAdmin();
+} catch (error) {
+  console.error(`[the-ic] 启动失败：${error?.message ?? error}`);
+  process.exit(1);
+}
+
+cleanupExpiredSessions();
+cleanupLoginFailures();
+
+if (adminInit.created) {
+  if (adminInit.initialPassword) {
+    console.log(
+      `[the-ic] 已创建初始管理员 ${adminInit.username}，初始密码：${adminInit.initialPassword} 请登录后及时修改`,
+    );
+  } else {
+    console.log(`[the-ic] 已创建初始管理员 ${adminInit.username}`);
+  }
+} else if (adminInit.username) {
+  console.log(`[the-ic] 管理员账号 → ${adminInit.username}`);
+}
+
+let backupTimer = null;
+if (autoBackupEnabled()) {
+  const stats = getSystemStats();
+  if (stats.users > 0 || stats.sets > 0) {
+    safeCreateBackup('启动');
+  }
+  backupTimer = startBackupTimer();
+}
+
+const sessionCleanupTimer = setInterval(() => {
+  try {
+    cleanupExpiredSessions();
+    cleanupLoginFailures();
+  } catch (error) {
+    console.error('[the-ic] 清理过期会话失败：', error?.message ?? error);
+  }
+}, 60 * 60 * 1000);
+sessionCleanupTimer.unref();
+
 const server = app.listen(PORT, HOST, () => {
-  const sets = listSets();
-  const occupied = sets.reduce((sum, set) => sum + set.occupied, 0);
+  const stats = getSystemStats();
   console.log(`[the-ic] API  → http://${HOST}:${PORT}`);
   console.log(
-    `[the-ic] 数据 → ${dbPath}（${sets.length} 个存储集，共占用 ${occupied} 个仓位）`,
+    `[the-ic] 数据 → ${dbPath}（${stats.users} 个用户，${stats.sets} 个存储集，共占用 ${stats.occupied} 个仓位）`,
   );
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
     console.log(`[the-ic] 页面 → http://${HOST}:${PORT}`);
@@ -351,8 +552,40 @@ const server = app.listen(PORT, HOST, () => {
   }
 });
 
-function shutdown() {
-  server.close(() => process.exit(0));
+server.on('error', (error) => {
+  console.error(`[the-ic] 服务启动失败：${error?.message ?? error}`);
+  process.exit(1);
+});
+
+let shuttingDown = false;
+function shutdown(_signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (backupTimer) clearInterval(backupTimer);
+  clearInterval(sessionCleanupTimer);
+  const forceTimer = setTimeout(() => {
+    try {
+      server.closeAllConnections?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      closeDb();
+    } catch {
+      /* ignore */
+    }
+    process.exit(1);
+  }, 5000);
+  forceTimer.unref();
+  server.close(() => {
+    clearTimeout(forceTimer);
+    try {
+      closeDb();
+    } catch (error) {
+      console.error('[the-ic] 关闭数据库失败：', error?.message ?? error);
+    }
+    process.exit(0);
+  });
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

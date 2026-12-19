@@ -1,0 +1,37 @@
+# 版本控制与依赖/构建产物（镜像内会重新安装与构建）
+.git
+.gitignore
+node_modules
+dist
+coverage
+.worktrees
+
+# 本地数据与数据库（运行时应挂载卷到 /data）
+data
+.docker-data
+server/data
+
+# 环境变量与密钥（.env.example 也不需要进入镜像）
+.env
+.env.*
+!.env.example
+
+# 文档、本机资料与表格
+docs
+工作记录
+*.xlsx
+*.log
+.DS_Store
+README.md
+
+# CI / 容器配置（构建上下文自身不需要）
+.github
+docker-compose.yml
+Dockerfile
+.dockerignore
+
+# 本机启动脚本与辅助脚本（运行镜像只使用显式 COPY 的 server 与 dist）
+start.bat
+start.sh
+scripts
+tests

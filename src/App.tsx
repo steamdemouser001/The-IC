@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './styles.css';
-import { ApiError, api } from './api';
+import { ApiError, api, setUnauthorizedHandler } from './api';
 import type {
   ActivityItem,
+  AuthUser,
   BootstrapData,
   CategoryDef,
   FieldOptions,
@@ -30,16 +31,20 @@ import {
   slotToPayload,
   suggestSetName,
 } from './lib/format';
+import { AdminPanelModal } from './components/AdminPanelModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
+import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { EditSlotModal } from './components/EditSlotModal';
 import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
 import { Inspector } from './components/Inspector';
+import { LoginScreen } from './components/LoginScreen';
 import { MoveSlotModal } from './components/MoveSlotModal';
 import { QuickAddModal } from './components/QuickAddModal';
 import { SearchBox } from './components/SearchBox';
 import { SetDialog } from './components/SetDialog';
 import { SetSwitcher } from './components/SetSwitcher';
 import { Toast } from './components/Toast';
+import { UserMenu } from './components/UserMenu';
 import {
   BrandMark,
   PanelIcon,
@@ -100,11 +105,11 @@ function sortSets(list: StorageSet[]): StorageSet[] {
   return [...list].sort((a, b) => a.order - b.order || a.id - b.id);
 }
 
-function LoadingScreen() {
+function LoadingScreen({ label = '正在载入存储集与仓位数据…' }: { label?: string }) {
   return (
     <div className="state-screen" role="status">
       <span className="spinner spinner-lg" aria-hidden="true" />
-      <p>正在载入存储集与仓位数据…</p>
+      <p>{label}</p>
     </div>
   );
 }
@@ -125,6 +130,12 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 }
 
 export default function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+
   const [sets, setSets] = useState<StorageSet[]>([]);
   const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
   const [categories, setCategories] = useState<CategoryDef[]>(BUILTIN_CATEGORIES);
@@ -163,6 +174,8 @@ export default function App() {
   const currentSetIdRef = useRef<number | null>(null);
   const setsRef = useRef<StorageSet[]>([]);
   const switchingTimerRef = useRef<number | null>(null);
+  const userRef = useRef<AuthUser | null>(null);
+  const loggingOutRef = useRef(false);
 
   /* ----------------------------- 派生数据 ----------------------------- */
 
@@ -231,6 +244,122 @@ export default function App() {
   const dismissToast = useCallback(() => setToast(null), []);
   const refreshActivity = useCallback(() => setActivityVersion((value) => value + 1), []);
 
+  /* ----------------------------- 认证与账号 ----------------------------- */
+
+  const resetInventoryState = useCallback(() => {
+    if (switchingTimerRef.current !== null) {
+      window.clearTimeout(switchingTimerRef.current);
+      switchingTimerRef.current = null;
+    }
+    setsRef.current = [];
+    currentSetIdRef.current = null;
+    setSets([]);
+    setSlotsBySet({});
+    setCategories(BUILTIN_CATEGORIES);
+    setCategoryManagerOpen(false);
+    setCurrentSetId(null);
+    setActivity([]);
+    setHistory(EMPTY_HISTORY);
+    setFieldOptions(EMPTY_FIELD_OPTIONS);
+    setHistoryBusy(false);
+    setMovingSet(false);
+    setLoading(true);
+    setLoadError(null);
+    setSwitching(false);
+    setSelectedPos(null);
+    setPreviewPos(null);
+    setPanelOpen(!isNarrowViewport());
+    setStatusFilter('all');
+    setSearching(false);
+    setQuickAdd(null);
+    setEditModal(null);
+    setMoveModal(null);
+    setSetDialog(null);
+    setSubmitting(false);
+    setFormError(null);
+    setSetDialogError(null);
+    setAdminOpen(false);
+    setChangePasswordOpen(false);
+    setToast(null);
+  }, []);
+
+  const handleUnauthorized = useCallback(() => {
+    if (loggingOutRef.current) return;
+    if (!userRef.current) return;
+    userRef.current = null;
+    setLoginNotice('登录状态已过期，请重新登录');
+    resetInventoryState();
+    setUser(null);
+  }, [resetInventoryState]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleUnauthorized);
+    return () => setUnauthorizedHandler(null);
+  }, [handleUnauthorized]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .authMe()
+      .then(({ user: me }) => {
+        if (cancelled) return;
+        userRef.current = me;
+        setUser(me);
+        setAuthChecking(false);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        userRef.current = null;
+        setUser(null);
+        setAuthChecking(false);
+        if (!(error instanceof ApiError && error.status === 401)) {
+          setLoginNotice(
+            error instanceof ApiError && error.status === 0
+              ? '无法连接到服务，请确认后端已启动后重试'
+              : `无法验证登录状态：${getErrorMessage(error)}`,
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleLogin = useCallback(
+    (nextUser: AuthUser) => {
+      resetInventoryState();
+      setLoginNotice(null);
+      userRef.current = nextUser;
+      setUser(nextUser);
+    },
+    [resetInventoryState],
+  );
+
+  const handleLogout = useCallback(async () => {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    try {
+      await api.logout();
+    } catch {
+      /* 退出接口失败时也照常清理本地登录状态 */
+    } finally {
+      loggingOutRef.current = false;
+    }
+    userRef.current = null;
+    setLoginNotice(null);
+    resetInventoryState();
+    setUser(null);
+  }, [resetInventoryState]);
+
+  const handlePasswordChanged = useCallback(() => {
+    setChangePasswordOpen(false);
+    showToast('密码已修改', 'success');
+  }, [showToast]);
+
   /* ----------------------------- 初始载入与活动日志 ----------------------------- */
 
   const loadAll = useCallback(async () => {
@@ -269,17 +398,21 @@ export default function App() {
       setActivityVersion((value) => value + 1);
       setLoading(false);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        return;
+      }
       setLoadError(getErrorMessage(error));
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    if (!user) return;
     void loadAll();
-  }, [loadAll]);
+  }, [user, loadAll]);
 
   useEffect(() => {
-    if (loading || loadError || currentSetId === null) return;
+    if (!user || loading || loadError || currentSetId === null) return;
     let cancelled = false;
     api
       .listActivity(currentSetId, 6)
@@ -292,7 +425,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [currentSetId, activityVersion, loading, loadError]);
+  }, [currentSetId, activityVersion, loading, loadError, user]);
 
   /* ----------------------------- 存储集切换与管理 ----------------------------- */
 
@@ -828,6 +961,8 @@ export default function App() {
         quickAdd ||
         setDialog ||
         categoryManagerOpen ||
+        adminOpen ||
+        changePasswordOpen ||
         loading ||
         loadError
       ) {
@@ -857,6 +992,8 @@ export default function App() {
       quickAdd,
       setDialog,
       categoryManagerOpen,
+      adminOpen,
+      changePasswordOpen,
       loading,
       loadError,
       history.canUndo,
@@ -921,7 +1058,19 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (quickAdd || editModal || moveModal || setDialog || categoryManagerOpen || loading || loadError) return;
+      if (
+        quickAdd ||
+        editModal ||
+        moveModal ||
+        setDialog ||
+        categoryManagerOpen ||
+        adminOpen ||
+        changePasswordOpen ||
+        loading ||
+        loadError
+      ) {
+        return;
+      }
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -943,7 +1092,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
+  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, adminOpen, changePasswordOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
 
   useEffect(() => {
     if (!(typeof window !== 'undefined')) return;
@@ -965,6 +1114,8 @@ export default function App() {
         moveModal ||
         setDialog ||
         categoryManagerOpen ||
+        adminOpen ||
+        changePasswordOpen ||
         loading ||
         loadError ||
         submitting ||
@@ -993,6 +1144,8 @@ export default function App() {
     moveModal,
     setDialog,
     categoryManagerOpen,
+    adminOpen,
+    changePasswordOpen,
     loading,
     loadError,
     submitting,
@@ -1023,9 +1176,23 @@ export default function App() {
     editModal !== null ||
     moveModal !== null ||
     setDialog !== null ||
-    categoryManagerOpen;
+    categoryManagerOpen ||
+    adminOpen ||
+    changePasswordOpen;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
+
+  if (authChecking) {
+    return (
+      <div className="app">
+        <LoadingScreen label="正在验证登录状态…" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <LoginScreen onLogin={handleLogin} notice={loginNotice} />;
+  }
 
   return (
     <div className="app">
@@ -1065,7 +1232,9 @@ export default function App() {
               editModal !== null ||
               moveModal !== null ||
               setDialog !== null ||
-              categoryManagerOpen
+              categoryManagerOpen ||
+              adminOpen ||
+              changePasswordOpen
             }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
@@ -1139,6 +1308,12 @@ export default function App() {
           >
             <PanelIcon size={18} />
           </button>
+          <UserMenu
+            user={user}
+            onChangePassword={() => setChangePasswordOpen(true)}
+            onOpenAdmin={() => setAdminOpen(true)}
+            onLogout={() => void handleLogout()}
+          />
         </div>
       </header>
 
@@ -1191,7 +1366,9 @@ export default function App() {
                 editModal !== null ||
                 moveModal !== null ||
                 setDialog !== null ||
-                categoryManagerOpen
+                categoryManagerOpen ||
+                adminOpen ||
+                changePasswordOpen
               }
               busy={switching}
               onSelect={handleCanvasSelect}
@@ -1271,6 +1448,21 @@ export default function App() {
           onUpdateIcon={handleUpdateCategoryIcon}
           onDelete={handleDeleteCategory}
           onClose={closeCategoryManager}
+        />
+      )}
+
+      {adminOpen && user.role === 'admin' && (
+        <AdminPanelModal
+          currentUser={user}
+          onClose={() => setAdminOpen(false)}
+          onToast={showToast}
+        />
+      )}
+
+      {changePasswordOpen && (
+        <ChangePasswordModal
+          onClose={() => setChangePasswordOpen(false)}
+          onChanged={handlePasswordChanged}
         />
       )}
 

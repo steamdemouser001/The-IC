@@ -5,3 +5,10 @@ server/data/*.db-*
 server/data/backups/
 *.log
 .DS_Store
+.env
+.env.*
+!.env.example
+data/
+.docker-data/
+coverage/
+.worktrees/

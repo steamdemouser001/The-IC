@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,7 @@ const dataDir = process.env.IC_DATA_DIR
 const dbPath = process.env.IC_DB_PATH
   ? path.resolve(process.env.IC_DB_PATH)
   : path.join(dataDir, 'inventory.db');
+const backupsDir = path.join(path.dirname(dbPath), 'backups');
 
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
@@ -19,8 +21,9 @@ export const SET_NAME_MAX = 24;
 export const SET_NOTE_MAX = 80;
 export const CATEGORY_NAME_MAX = 16;
 export const STATUSES = ['ok', 'low', 'out', 'reserved'];
+export { dbPath, dataDir, backupsDir };
 
-const BUILTIN_CATEGORIES = [
+export const BUILTIN_CATEGORIES = [
   {
     key: 'resistor',
     label: '电阻',
@@ -121,6 +124,10 @@ const MAIN_SET_NAME = '贴片元件主库';
 const MAIN_SET_NOTE = '由《合并表.xlsx》导入的初始仓位';
 const EXTRA_SET_NAME = '扩展存储集';
 const EXTRA_SET_NOTE = '备用空仓位，可重命名或删除';
+const USER_SET_NAME = '我的主库';
+const USER_SET_NOTE = '个人仓位库';
+const USER_EXTRA_SET_NAME = '扩展存储集';
+const USER_EXTRA_SET_NOTE = '备用空仓位';
 
 export class HttpError extends Error {
   constructor(status, message, fields = undefined) {
@@ -131,101 +138,67 @@ export class HttpError extends Error {
   }
 }
 
+/* ----------------------------- 请求用户上下文 ----------------------------- */
+
+export const actorStorage = new AsyncLocalStorage();
+
+export function runWithActor(actor, fn) {
+  return actorStorage.run(actor, fn);
+}
+
+export function getActor() {
+  return actorStorage.getStore() ?? null;
+}
+
+function requireActorId() {
+  const actor = actorStorage.getStore();
+  if (!actor || !Number.isInteger(actor.id) || actor.id < 1) {
+    throw new HttpError(401, '请先登录');
+  }
+  return actor.id;
+}
+
+/* -------------------------------- 数据库连接 -------------------------------- */
+
 const db = new DatabaseSync(dbPath);
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA synchronous = NORMAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
-const SCHEMA_SQL = `
-  CREATE TABLE IF NOT EXISTS sets (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
+export { db };
 
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_sets_name_unique
-    ON sets(name COLLATE NOCASE);
+function withTransaction(fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* ignore rollback failure */
+    }
+    throw error;
+  }
+}
 
-  CREATE TABLE IF NOT EXISTS slots (
-    set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
-    position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 100),
-    category TEXT NOT NULL,
-    name TEXT NOT NULL,
-    value TEXT NOT NULL DEFAULT '',
-    package TEXT NOT NULL DEFAULT '',
-    voltage TEXT NOT NULL DEFAULT '',
-    tolerance TEXT NOT NULL DEFAULT '',
-    quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 0),
-    status TEXT NOT NULL DEFAULT 'ok',
-    note TEXT NOT NULL DEFAULT '',
-    tags TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (set_id, position)
-  );
+export { withTransaction };
 
-  CREATE TABLE IF NOT EXISTS activity (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    set_id INTEGER,
-    set_name TEXT NOT NULL DEFAULT '',
-    position INTEGER,
-    action TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
+export function closeDb() {
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    /* ignore checkpoint failure */
+  }
+  try {
+    db.close();
+  } catch {
+    /* ignore close failure */
+  }
+}
 
-  CREATE INDEX IF NOT EXISTS idx_activity_set
-    ON activity(set_id, id DESC);
-
-  CREATE TABLE IF NOT EXISTS operations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,
-    label TEXT NOT NULL,
-    set_id INTEGER,
-    set_name TEXT NOT NULL DEFAULT '',
-    position INTEGER,
-    before_json TEXT,
-    after_json TEXT,
-    undone INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_operations_undone
-    ON operations(undone, id DESC);
-
-  CREATE TABLE IF NOT EXISTS field_options (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    field TEXT NOT NULL,
-    value TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE (field, value)
-  );
-
-  CREATE TABLE IF NOT EXISTS categories (
-    key TEXT PRIMARY KEY,
-    label TEXT NOT NULL,
-    short TEXT NOT NULL DEFAULT '',
-    icon TEXT NOT NULL DEFAULT 'other',
-    en TEXT NOT NULL DEFAULT '',
-    pinyin TEXT NOT NULL DEFAULT '',
-    value_units TEXT,
-    value_label TEXT,
-    name_placeholder TEXT NOT NULL DEFAULT '',
-    value_placeholder TEXT NOT NULL DEFAULT '',
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    built_in INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-
-  CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_label_unique
-    ON categories(label COLLATE NOCASE);
-`;
-
-const pad = (position) => String(position).padStart(2, '0');
+/* ------------------------------- 表结构定义 ------------------------------- */
 
 function tableExists(name) {
   return Boolean(
@@ -242,14 +215,149 @@ function tableColumns(name) {
     .map((row) => row.name);
 }
 
-function createSchema() {
-  db.exec(SCHEMA_SQL);
+function createUsersTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+      display_name TEXT NOT NULL DEFAULT '',
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('admin','user')),
+      disabled INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+  `);
 }
 
+function createSessionsTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      ip TEXT NOT NULL DEFAULT '',
+      user_agent TEXT NOT NULL DEFAULT ''
+    );
+  `);
+}
+
+function createSetsTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      name TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+}
+
+function createSlotsTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS slots (
+      set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL CHECK (position BETWEEN 1 AND 100),
+      category TEXT NOT NULL,
+      name TEXT NOT NULL,
+      value TEXT NOT NULL DEFAULT '',
+      package TEXT NOT NULL DEFAULT '',
+      voltage TEXT NOT NULL DEFAULT '',
+      tolerance TEXT NOT NULL DEFAULT '',
+      quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 0),
+      status TEXT NOT NULL DEFAULT 'ok',
+      note TEXT NOT NULL DEFAULT '',
+      tags TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (set_id, position)
+    );
+  `);
+}
+
+function createActivityTable(name = 'activity') {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${name} (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      username TEXT NOT NULL DEFAULT '',
+      set_id INTEGER,
+      set_name TEXT NOT NULL DEFAULT '',
+      position INTEGER,
+      action TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+}
+
+function createOperationsTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS operations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      set_id INTEGER,
+      set_name TEXT NOT NULL DEFAULT '',
+      position INTEGER,
+      before_json TEXT,
+      after_json TEXT,
+      undone INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+  `);
+}
+
+function createFieldOptionsTable(name = 'field_options') {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${name} (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL DEFAULT 0,
+      field TEXT NOT NULL,
+      value TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      UNIQUE (user_id, field, value)
+    );
+  `);
+}
+
+function createCategoriesTable(name = 'categories') {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ${name} (
+      user_id INTEGER NOT NULL DEFAULT 0,
+      key TEXT NOT NULL,
+      label TEXT NOT NULL,
+      short TEXT NOT NULL DEFAULT '',
+      icon TEXT NOT NULL DEFAULT 'other',
+      en TEXT NOT NULL DEFAULT '',
+      pinyin TEXT NOT NULL DEFAULT '',
+      value_units TEXT,
+      value_label TEXT,
+      name_placeholder TEXT NOT NULL DEFAULT '',
+      value_placeholder TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      built_in INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, key)
+    );
+  `);
+}
+
+/* -------------------------------- 迁移逻辑 -------------------------------- */
+
 /**
- * 旧版本只有一张单仓库的 slots 表；检测到旧结构时迁移为“存储集 + 仓位”的复合主键结构。
+ * 旧版本只有一张单仓库的 slots 表；检测到旧结构时迁移为“存储集 + 仓位”的结构。
+ * 这里只创建 sets / slots / activity 的基础结构，其它表由 applyTargetSchema 处理。
  */
-function migrateLegacyIfNeeded() {
+function migrateLegacySlotsIfNeeded() {
   if (!tableExists('slots')) return false;
   const columns = tableColumns('slots');
   if (columns.includes('set_id')) return false;
@@ -263,7 +371,9 @@ function migrateLegacyIfNeeded() {
       db.exec('ALTER TABLE activity RENAME TO activity_legacy;');
     }
 
-    createSchema();
+    createSetsTable();
+    createSlotsTable();
+    createActivityTable();
 
     const now = new Date().toISOString();
     const result = db
@@ -274,7 +384,7 @@ function migrateLegacyIfNeeded() {
     const legacySetId = Number(result.lastInsertRowid);
 
     db.prepare(
-      `INSERT INTO sets (name, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+      'INSERT INTO sets (name, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
     ).run(EXTRA_SET_NAME, EXTRA_SET_NOTE, 2, now, now);
 
     db.prepare(
@@ -306,45 +416,158 @@ function migrateLegacyIfNeeded() {
   return true;
 }
 
+function rebuildFieldOptionsLegacy() {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('DROP TABLE IF EXISTS field_options_v2;');
+    createFieldOptionsTable('field_options_v2');
+    db.exec(`
+      INSERT INTO field_options_v2 (id, user_id, field, value, created_at)
+      SELECT id, 0, field, value, created_at FROM field_options ORDER BY id ASC
+    `);
+    db.exec('DROP TABLE field_options;');
+    db.exec('ALTER TABLE field_options_v2 RENAME TO field_options;');
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+}
+
+function rebuildCategoriesLegacy() {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec('ALTER TABLE categories RENAME TO categories_legacy;');
+    db.exec('DROP INDEX IF EXISTS idx_categories_label_unique;');
+    createCategoriesTable();
+    db.exec(`
+      INSERT INTO categories
+        (user_id, key, label, short, icon, en, pinyin, value_units, value_label,
+         name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at)
+      SELECT
+        0, key, label, short, icon, en, pinyin, value_units, value_label,
+        name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at
+      FROM categories_legacy
+    `);
+    db.exec('DROP TABLE categories_legacy;');
+    db.exec('COMMIT;');
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+}
+
+function applyTargetSchema() {
+  createUsersTable();
+  createSessionsTable();
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);');
+
+  createSetsTable();
+  if (!tableColumns('sets').includes('user_id')) {
+    db.exec('ALTER TABLE sets ADD COLUMN user_id INTEGER;');
+  }
+  db.exec('DROP INDEX IF EXISTS idx_sets_name_unique;');
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_sets_user_name_unique ON sets(user_id, name COLLATE NOCASE);',
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_sets_user_order ON sets(user_id, sort_order);',
+  );
+
+  createSlotsTable();
+
+  if (!tableExists('activity')) {
+    createActivityTable();
+  } else {
+    const activityColumns = tableColumns('activity');
+    if (!activityColumns.includes('user_id')) {
+      db.exec('ALTER TABLE activity ADD COLUMN user_id INTEGER;');
+    }
+    if (!activityColumns.includes('username')) {
+      db.exec("ALTER TABLE activity ADD COLUMN username TEXT NOT NULL DEFAULT '';");
+    }
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_activity_set ON activity(set_id, id DESC);');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_activity_user ON activity(user_id, id DESC);');
+
+  if (!tableExists('operations')) {
+    createOperationsTable();
+  } else if (!tableColumns('operations').includes('user_id')) {
+    db.exec('ALTER TABLE operations ADD COLUMN user_id INTEGER;');
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_operations_undone ON operations(undone, id DESC);',
+  );
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_operations_user ON operations(user_id, undone, id DESC);',
+  );
+
+  if (!tableExists('field_options')) {
+    createFieldOptionsTable();
+  } else if (!tableColumns('field_options').includes('user_id')) {
+    rebuildFieldOptionsLegacy();
+  }
+
+  if (!tableExists('categories')) {
+    createCategoriesTable();
+  } else if (!tableColumns('categories').includes('user_id')) {
+    rebuildCategoriesLegacy();
+  }
+  db.exec('DROP INDEX IF EXISTS idx_categories_label_unique;');
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_user_label_unique ON categories(user_id, label COLLATE NOCASE);',
+  );
+}
+
+/* -------------------------------- 预编译语句 -------------------------------- */
+
 const stmt = {};
 
 function prepareStatements() {
-  stmt.countSets = db.prepare('SELECT COUNT(*) AS count FROM sets');
-  stmt.maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS max FROM sets');
+  stmt.countUsers = db.prepare('SELECT COUNT(*) AS count FROM users');
+  stmt.countSetsAll = db.prepare('SELECT COUNT(*) AS count FROM sets');
+  stmt.countSets = db.prepare('SELECT COUNT(*) AS count FROM sets WHERE user_id = ?');
+  stmt.maxOrder = db.prepare(
+    'SELECT COALESCE(MAX(sort_order), 0) AS max FROM sets WHERE user_id = ?',
+  );
   stmt.allSets = db.prepare(`
     SELECT s.*, (SELECT COUNT(*) FROM slots WHERE slots.set_id = s.id) AS occupied
     FROM sets s
+    WHERE s.user_id = ?
     ORDER BY s.sort_order ASC, s.id ASC
   `);
   stmt.getSetRow = db.prepare(`
     SELECT s.*, (SELECT COUNT(*) FROM slots WHERE slots.set_id = s.id) AS occupied
     FROM sets s
-    WHERE s.id = ?
+    WHERE s.id = ? AND s.user_id = ?
   `);
   stmt.insertSet = db.prepare(
-    'INSERT INTO sets (name, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+    'INSERT INTO sets (user_id, name, note, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
   );
   stmt.updateSet = db.prepare(
-    'UPDATE sets SET name = ?, note = ?, updated_at = ? WHERE id = ?',
+    'UPDATE sets SET name = ?, note = ?, updated_at = ? WHERE id = ? AND user_id = ?',
   );
-  stmt.deleteSet = db.prepare('DELETE FROM sets WHERE id = ?');
+  stmt.deleteSet = db.prepare('DELETE FROM sets WHERE id = ? AND user_id = ?');
   stmt.findSetByName = db.prepare(
-    'SELECT id FROM sets WHERE lower(name) = lower(?) AND id != ?',
+    'SELECT id FROM sets WHERE user_id = ? AND lower(name) = lower(?) AND id != ?',
   );
-  stmt.getRawSetRow = db.prepare('SELECT * FROM sets WHERE id = ?');
+  stmt.getRawSetRow = db.prepare('SELECT * FROM sets WHERE id = ? AND user_id = ?');
+  stmt.getAnySetRow = db.prepare('SELECT id FROM sets WHERE id = ?');
   stmt.insertSetFull = db.prepare(`
-    INSERT INTO sets (id, name, note, sort_order, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO sets (id, user_id, name, note, sort_order, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.updateSetFull = db.prepare(`
     UPDATE sets SET name = ?, note = ?, sort_order = ?, updated_at = ?
-    WHERE id = ?
+    WHERE id = ? AND user_id = ?
   `);
-  stmt.updateSetSortOrder = db.prepare('UPDATE sets SET sort_order = ? WHERE id = ?');
-  stmt.allSetIdsOrdered = db.prepare(
-    'SELECT id FROM sets ORDER BY sort_order ASC, id ASC',
+  stmt.updateSetSortOrder = db.prepare(
+    'UPDATE sets SET sort_order = ? WHERE id = ? AND user_id = ?',
   );
-  stmt.countSetsSimple = db.prepare('SELECT COUNT(*) AS count FROM sets');
+  stmt.allSetIdsOrdered = db.prepare(
+    'SELECT id FROM sets WHERE user_id = ? ORDER BY sort_order ASC, id ASC',
+  );
 
   stmt.allSlots = db.prepare(
     'SELECT * FROM slots WHERE set_id = ? ORDER BY position ASC',
@@ -367,78 +590,108 @@ function prepareStatements() {
     'DELETE FROM slots WHERE set_id = ? AND position = ?',
   );
 
-  stmt.insertActivity = db.prepare(
-    'INSERT INTO activity (set_id, set_name, position, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-  );
-  stmt.listActivity = db.prepare(
-    'SELECT * FROM activity WHERE set_id = ? ORDER BY id DESC LIMIT ?',
-  );
+  stmt.insertActivity = db.prepare(`
+    INSERT INTO activity (user_id, username, set_id, set_name, position, action, summary, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  stmt.listActivity = db.prepare(`
+    SELECT a.*, COALESCE(NULLIF(a.username, ''), u.username, '') AS display_username
+    FROM activity a
+    LEFT JOIN users u ON u.id = a.user_id
+    WHERE a.set_id = ? AND a.user_id = ?
+    ORDER BY a.id DESC LIMIT ?
+  `);
   stmt.pruneActivity = db.prepare(`
     DELETE FROM activity
-    WHERE id NOT IN (SELECT id FROM activity ORDER BY id DESC LIMIT 400)
+    WHERE user_id = ?
+      AND id NOT IN (SELECT id FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 400)
   `);
 
   stmt.insertOperation = db.prepare(`
     INSERT INTO operations
-      (kind, label, set_id, set_name, position, before_json, after_json, undone, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+      (user_id, kind, label, set_id, set_name, position, before_json, after_json, undone, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
   `);
   stmt.lastUndoable = db.prepare(
-    'SELECT * FROM operations WHERE undone = 0 ORDER BY id DESC LIMIT 1',
+    'SELECT * FROM operations WHERE user_id = ? AND undone = 0 ORDER BY id DESC LIMIT 1',
   );
   stmt.firstRedoable = db.prepare(
-    'SELECT * FROM operations WHERE undone = 1 ORDER BY id ASC LIMIT 1',
+    'SELECT * FROM operations WHERE user_id = ? AND undone = 1 ORDER BY id ASC LIMIT 1',
   );
   stmt.historyCounts = db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN undone = 0 THEN 1 ELSE 0 END), 0) AS undo_count,
       COALESCE(SUM(CASE WHEN undone = 1 THEN 1 ELSE 0 END), 0) AS redo_count
     FROM operations
+    WHERE user_id = ?
   `);
-  stmt.clearRedoable = db.prepare('DELETE FROM operations WHERE undone = 1');
-  stmt.markOperation = db.prepare('UPDATE operations SET undone = ? WHERE id = ?');
+  stmt.clearRedoable = db.prepare(
+    'DELETE FROM operations WHERE user_id = ? AND undone = 1',
+  );
+  stmt.markOperation = db.prepare(
+    'UPDATE operations SET undone = ? WHERE id = ? AND user_id = ?',
+  );
   stmt.pruneOperations = db.prepare(`
     DELETE FROM operations
-    WHERE id NOT IN (SELECT id FROM operations ORDER BY id DESC LIMIT 100)
+    WHERE user_id = ?
+      AND id NOT IN (SELECT id FROM operations WHERE user_id = ? ORDER BY id DESC LIMIT 100)
   `);
 
   stmt.insertFieldOption = db.prepare(`
-    INSERT OR IGNORE INTO field_options (field, value, created_at)
-    VALUES (?, ?, ?)
+    INSERT OR IGNORE INTO field_options (user_id, field, value, created_at)
+    VALUES (?, ?, ?, ?)
   `);
   stmt.listFieldOptions = db.prepare(
-    'SELECT field, value FROM field_options ORDER BY id ASC',
+    'SELECT field, value FROM field_options WHERE user_id = ? ORDER BY id ASC',
   );
 
-  stmt.countCategories = db.prepare('SELECT COUNT(*) AS count FROM categories');
+  stmt.countCategories = db.prepare(
+    'SELECT COUNT(*) AS count FROM categories WHERE user_id = ?',
+  );
   stmt.maxCategoryOrder = db.prepare(
-    'SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories',
+    'SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories WHERE user_id = ?',
   );
   stmt.allCategories = db.prepare(
-    'SELECT * FROM categories ORDER BY sort_order ASC, created_at ASC',
+    'SELECT * FROM categories WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC, key ASC',
   );
-  stmt.getCategoryRow = db.prepare('SELECT * FROM categories WHERE key = ?');
+  stmt.getCategoryRow = db.prepare(
+    'SELECT * FROM categories WHERE user_id = ? AND key = ?',
+  );
   stmt.findCategoryByLabel = db.prepare(
-    'SELECT key FROM categories WHERE lower(label) = lower(?) AND key != ?',
+    'SELECT key FROM categories WHERE user_id = ? AND lower(label) = lower(?) AND key != ?',
   );
   stmt.insertCategory = db.prepare(`
     INSERT INTO categories
-      (key, label, short, icon, en, pinyin, value_units, value_label,
+      (user_id, key, label, short, icon, en, pinyin, value_units, value_label,
        name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  stmt.insertCategoryIgnore = db.prepare(`
+    INSERT OR IGNORE INTO categories
+      (user_id, key, label, short, icon, en, pinyin, value_units, value_label,
+       name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   stmt.updateCategory = db.prepare(`
     UPDATE categories SET label = ?, short = ?, icon = ?, updated_at = ?
-    WHERE key = ?
+    WHERE user_id = ? AND key = ?
   `);
-  stmt.deleteCategory = db.prepare('DELETE FROM categories WHERE key = ?');
-  stmt.countCategoryUsage = db.prepare(
-    'SELECT COUNT(*) AS count FROM slots WHERE category = ?',
+  stmt.deleteCategory = db.prepare(
+    'DELETE FROM categories WHERE user_id = ? AND key = ?',
   );
-  stmt.distinctSlotCategories = db.prepare(
-    'SELECT DISTINCT category FROM slots',
-  );
+  stmt.countCategoryUsage = db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM slots JOIN sets ON sets.id = slots.set_id
+    WHERE sets.user_id = ? AND slots.category = ?
+  `);
+  stmt.distinctSlotCategories = db.prepare(`
+    SELECT DISTINCT slots.category AS category
+    FROM slots JOIN sets ON sets.id = slots.set_id
+    WHERE sets.user_id = ?
+  `);
 }
+
+/* ------------------------------- 行数据转换 ------------------------------- */
 
 function rowToSet(row) {
   return {
@@ -525,28 +778,29 @@ export function makeEmptySlot(position) {
   };
 }
 
+const pad = (position) => String(position).padStart(2, '0');
+
+/* ------------------------------ 活动日志写入 ------------------------------ */
+
 function logActivity(setId, setName, action, position, summary, at = new Date().toISOString()) {
-  stmt.insertActivity.run(setId, setName, position, action, summary, at);
-  stmt.pruneActivity.run();
+  const actor = getActor();
+  if (!actor || !Number.isInteger(actor.id)) {
+    throw new HttpError(401, '请先登录');
+  }
+  stmt.insertActivity.run(
+    actor.id,
+    actor.username ?? '',
+    setId ?? null,
+    setName ?? '',
+    position ?? null,
+    action,
+    summary,
+    at,
+  );
+  stmt.pruneActivity.run(actor.id, actor.id);
 }
 
 /* --------------------------- 操作日志与撤销/重做 --------------------------- */
-
-function withTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      /* ignore rollback failure */
-    }
-    throw error;
-  }
-}
 
 function snapshotSetRow(row) {
   return {
@@ -587,9 +841,11 @@ function recordOperation({
   after = null,
   at,
 }) {
-  // 产生新操作后，之前被撤销的分支不再可重做
-  stmt.clearRedoable.run();
+  const userId = requireActorId();
+  // 产生新操作后，当前用户之前被撤销的分支不再可重做
+  stmt.clearRedoable.run(userId);
   stmt.insertOperation.run(
+    userId,
     kind,
     label,
     setId,
@@ -599,7 +855,7 @@ function recordOperation({
     after === null ? null : JSON.stringify(after),
     at,
   );
-  stmt.pruneOperations.run();
+  stmt.pruneOperations.run(userId, userId);
 }
 
 function parseSnapshot(json) {
@@ -608,6 +864,9 @@ function parseSnapshot(json) {
 }
 
 function insertSlotSnapshot(setId, snap) {
+  if (!snap) {
+    throw new HttpError(409, '无法恢复仓位：操作数据不完整');
+  }
   if (stmt.getSlotRow.get(setId, snap.position)) {
     throw new HttpError(
       409,
@@ -632,7 +891,27 @@ function insertSlotSnapshot(setId, snap) {
   );
 }
 
-function applyOperation(op, mode) {
+const SLOT_CONFLICT_MESSAGE = '仓位已被其他操作修改，无法撤销/重做';
+
+function slotMatchesSnapshot(row, snap) {
+  if (!row || !snap) return false;
+  return (
+    row.position === snap.position &&
+    row.category === snap.category &&
+    row.name === snap.name &&
+    row.value === snap.value &&
+    row.package === snap.package &&
+    row.voltage === snap.voltage &&
+    row.tolerance === snap.tolerance &&
+    row.quantity === snap.quantity &&
+    row.status === snap.status &&
+    row.note === snap.note &&
+    row.tags === snap.tags &&
+    row.updated_at === snap.updated_at
+  );
+}
+
+function applyOperation(op, mode, userId) {
   const before = parseSnapshot(op.before_json);
   const after = parseSnapshot(op.after_json);
   const target = mode === 'undo' ? before : after;
@@ -641,7 +920,10 @@ function applyOperation(op, mode) {
   const fail = (message) => {
     throw new HttpError(409, `无法${actionName}「${op.label}」：${message}`);
   };
-  const setExists = () => setId !== null && setId !== undefined && Boolean(stmt.getRawSetRow.get(setId));
+  const setExists = () =>
+    setId !== null &&
+    setId !== undefined &&
+    Boolean(stmt.getRawSetRow.get(setId, userId));
 
   switch (op.kind) {
     case 'slot.create': {
@@ -659,6 +941,11 @@ function applyOperation(op, mode) {
       if (!setExists()) fail('所属存储集已不存在');
       const existing = stmt.getSlotRow.get(setId, op.position);
       if (!existing) fail(`仓位 #${pad(op.position)} 当前为空`);
+      const expected = mode === 'undo' ? after : before;
+      if (!expected) fail('操作数据不完整');
+      if (existing.updated_at !== expected.updated_at) {
+        throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+      }
       stmt.updateSlot.run(
         target.category,
         target.name,
@@ -683,6 +970,9 @@ function applyOperation(op, mode) {
       } else {
         const existing = stmt.getSlotRow.get(setId, op.position);
         if (!existing) fail(`仓位 #${pad(op.position)} 当前为空`);
+        if (!before || !slotMatchesSnapshot(existing, before)) {
+          throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+        }
         stmt.deleteSlot.run(setId, op.position);
       }
       break;
@@ -690,10 +980,14 @@ function applyOperation(op, mode) {
     case 'slot.move': {
       if (!setExists()) fail('所属存储集已不存在');
       if (!before || !after) fail('迁移数据不完整');
-      const expectedPos = mode === 'undo' ? after.position : before.position;
-      const nextPos = mode === 'undo' ? before.position : after.position;
+      const currentSnap = mode === 'undo' ? after : before;
+      const expectedPos = currentSnap.position;
+      const nextPos = target.position;
       const movingRow = stmt.getSlotRow.get(setId, expectedPos);
       if (!movingRow) fail(`仓位 #${pad(expectedPos)} 当前为空`);
+      if (movingRow.updated_at !== currentSnap.updated_at) {
+        throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+      }
       if (stmt.getSlotRow.get(setId, nextPos)) fail(`仓位 #${pad(nextPos)} 已被占用`);
       stmt.deleteSlot.run(setId, expectedPos);
       insertSlotSnapshot(setId, target);
@@ -702,19 +996,20 @@ function applyOperation(op, mode) {
     case 'set.create': {
       const snap = after;
       if (mode === 'undo') {
-        const row = stmt.getSetRow.get(snap.id);
+        const row = stmt.getSetRow.get(snap.id, userId);
         if (!row) fail('存储集已不存在');
         if (Number(row.occupied) > 0) {
           fail(`存储集「${row.name}」内仍有 ${Number(row.occupied)} 个元器件`);
         }
-        if (Number(stmt.countSetsSimple.get().count) <= 1) {
+        if (Number(stmt.countSets.get(userId).count) <= 1) {
           fail('至少需要保留一个存储集');
         }
-        stmt.deleteSet.run(snap.id);
+        stmt.deleteSet.run(snap.id, userId);
       } else {
-        if (stmt.getRawSetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
+        if (stmt.getAnySetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
         stmt.insertSetFull.run(
           snap.id,
+          userId,
           snap.name,
           snap.note,
           snap.sort_order,
@@ -726,22 +1021,24 @@ function applyOperation(op, mode) {
     }
     case 'set.update': {
       const row = target;
-      if (!stmt.getRawSetRow.get(row.id)) fail('存储集已不存在');
+      if (!stmt.getRawSetRow.get(row.id, userId)) fail('存储集已不存在');
       stmt.updateSetFull.run(
         row.name,
         row.note,
         row.sort_order,
         row.updated_at,
         row.id,
+        userId,
       );
       break;
     }
     case 'set.delete': {
       const snap = before;
       if (mode === 'undo') {
-        if (stmt.getRawSetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
+        if (stmt.getAnySetRow.get(snap.id)) fail(`存储集编号 ${snap.id} 已被占用`);
         stmt.insertSetFull.run(
           snap.id,
+          userId,
           snap.name,
           snap.note,
           snap.sort_order,
@@ -749,22 +1046,22 @@ function applyOperation(op, mode) {
           snap.updated_at,
         );
       } else {
-        const row = stmt.getSetRow.get(snap.id);
+        const row = stmt.getSetRow.get(snap.id, userId);
         if (!row) fail('存储集已不存在');
         if (Number(row.occupied) > 0) {
           fail(`存储集「${row.name}」内仍有 ${Number(row.occupied)} 个元器件`);
         }
-        if (Number(stmt.countSetsSimple.get().count) <= 1) {
+        if (Number(stmt.countSets.get(userId).count) <= 1) {
           fail('至少需要保留一个存储集');
         }
-        stmt.deleteSet.run(snap.id);
+        stmt.deleteSet.run(snap.id, userId);
       }
       break;
     }
     case 'set.move': {
       const ids = target;
       if (!Array.isArray(ids)) fail('排序数据不完整');
-      const currentIds = stmt.allSetIdsOrdered.all().map((row) => row.id);
+      const currentIds = stmt.allSetIdsOrdered.all(userId).map((row) => row.id);
       if (
         ids.length !== currentIds.length ||
         ids.some((id) => !currentIds.includes(id))
@@ -772,7 +1069,7 @@ function applyOperation(op, mode) {
         fail('存储集列表已发生变化');
       }
       ids.forEach((id, index) => {
-        stmt.updateSetSortOrder.run(index + 1, id);
+        stmt.updateSetSortOrder.run(index + 1, id, userId);
       });
       break;
     }
@@ -781,13 +1078,13 @@ function applyOperation(op, mode) {
   }
 }
 
-function resolveActiveSetId(op, mode) {
+function resolveActiveSetId(op, mode, userId) {
   if (op.kind === 'set.create' && mode === 'undo') return null;
   if (op.kind === 'set.delete' && mode === 'redo') return null;
   if (
     op.set_id !== null &&
     op.set_id !== undefined &&
-    stmt.getRawSetRow.get(op.set_id)
+    stmt.getRawSetRow.get(op.set_id, userId)
   ) {
     return op.set_id;
   }
@@ -795,19 +1092,20 @@ function resolveActiveSetId(op, mode) {
 }
 
 function applyHistoryStep(mode) {
-  const op = mode === 'undo' ? stmt.lastUndoable.get() : stmt.firstRedoable.get();
+  const userId = requireActorId();
+  const op = mode === 'undo' ? stmt.lastUndoable.get(userId) : stmt.firstRedoable.get(userId);
   const actionName = mode === 'undo' ? '撤销' : '重做';
   if (!op) {
     throw new HttpError(409, `没有可以${actionName}的操作`);
   }
 
   const activeSetId = withTransaction(() => {
-    applyOperation(op, mode);
-    stmt.markOperation.run(mode === 'undo' ? 1 : 0, op.id);
+    applyOperation(op, mode, userId);
+    stmt.markOperation.run(mode === 'undo' ? 1 : 0, op.id, userId);
 
     const affectedSet =
       op.set_id !== null && op.set_id !== undefined
-        ? stmt.getRawSetRow.get(op.set_id)
+        ? stmt.getRawSetRow.get(op.set_id, userId)
         : null;
     if (affectedSet) {
       logActivity(
@@ -818,7 +1116,7 @@ function applyHistoryStep(mode) {
         `${actionName}：${op.label}`,
       );
     }
-    return resolveActiveSetId(op, mode);
+    return resolveActiveSetId(op, mode, userId);
   });
 
   return {
@@ -839,9 +1137,10 @@ export function redoLast() {
 }
 
 export function getHistoryState() {
-  const undoRow = stmt.lastUndoable.get();
-  const redoRow = stmt.firstRedoable.get();
-  const counts = stmt.historyCounts.get();
+  const userId = requireActorId();
+  const undoRow = stmt.lastUndoable.get(userId);
+  const redoRow = stmt.firstRedoable.get(userId);
+  const counts = stmt.historyCounts.get(userId);
   return {
     canUndo: Boolean(undoRow),
     canRedo: Boolean(redoRow),
@@ -867,16 +1166,20 @@ export function getBootstrapData() {
   };
 }
 
+/* ------------------------------ 初始化与归属 ------------------------------ */
+
 function seedIfEmpty() {
-  const { count } = stmt.countSets.get();
+  const { count } = stmt.countSetsAll.get();
   if (Number(count) > 0) return;
+  const { count: userCount } = stmt.countUsers.get();
+  if (Number(userCount) > 0) return;
 
   const now = new Date().toISOString();
   db.exec('BEGIN');
   try {
-    const mainResult = stmt.insertSet.run(MAIN_SET_NAME, MAIN_SET_NOTE, 1, now, now);
+    const mainResult = stmt.insertSet.run(null, MAIN_SET_NAME, MAIN_SET_NOTE, 1, now, now);
     const mainId = Number(mainResult.lastInsertRowid);
-    stmt.insertSet.run(EXTRA_SET_NAME, EXTRA_SET_NOTE, 2, now, now);
+    stmt.insertSet.run(null, EXTRA_SET_NAME, EXTRA_SET_NOTE, 2, now, now);
 
     for (const item of SEED_SLOTS) {
       stmt.insertSlot.run(
@@ -896,11 +1199,13 @@ function seedIfEmpty() {
         now,
       );
     }
-    logActivity(
+    stmt.insertActivity.run(
+      null,
+      '',
       mainId,
       MAIN_SET_NAME,
-      'seed',
       null,
+      'seed',
       `从《合并表.xlsx》导入 ${SEED_SLOTS.length} 个初始仓位`,
       now,
     );
@@ -910,6 +1215,477 @@ function seedIfEmpty() {
     throw error;
   }
 }
+
+function rememberFieldOptionFor(userId, field, rawValue, at) {
+  const value = String(rawValue ?? '').trim();
+  if (!value) return;
+  stmt.insertFieldOption.run(userId, field, value, at);
+}
+
+function rememberFieldOptionsFor(userId, payload, at) {
+  for (const field of OPTION_FIELDS) rememberFieldOptionFor(userId, field, payload[field], at);
+}
+
+/** 启动时修正历史仓位中的手工单位/大小写写法，并按所属用户回填下拉参数选项。 */
+function normalizeExistingSlotData() {
+  const rows = db
+    .prepare(
+      `SELECT slots.set_id, slots.position, slots.category, slots.name,
+              slots.package, slots.voltage, slots.tolerance,
+              sets.user_id AS owner_user_id
+       FROM slots JOIN sets ON sets.id = slots.set_id`,
+    )
+    .all();
+  const update = db.prepare(
+    'UPDATE slots SET name = ?, voltage = ?, tolerance = ? WHERE set_id = ? AND position = ?',
+  );
+  const now = new Date().toISOString();
+  let changed = 0;
+  for (const row of rows) {
+    const ownerUserId = Number.isInteger(row.owner_user_id) ? row.owner_user_id : 0;
+    const name = canonicalValuedName(row.category, row.name);
+    const voltage = canonicalVoltage(row.voltage);
+    const tolerance = canonicalTolerance(row.tolerance);
+    if (name !== row.name || voltage !== row.voltage || tolerance !== row.tolerance) {
+      update.run(name, voltage, tolerance, row.set_id, row.position);
+      changed += 1;
+    }
+    rememberFieldOptionsFor(
+      ownerUserId,
+      { package: row.package, voltage, tolerance },
+      now,
+    );
+  }
+  if (changed > 0) {
+    console.log(`[the-ic] 已规范 ${changed} 个仓位的单位与参数写法`);
+  }
+}
+
+/** 旧库/种子数据中尚未归属的仓位引用了未知类别时，先补录到 user_id=0，之后随管理员认领。 */
+function backfillLegacyCategories() {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT slots.category AS category
+       FROM slots JOIN sets ON sets.id = slots.set_id
+       WHERE sets.user_id IS NULL`,
+    )
+    .all();
+  if (rows.length === 0) return;
+
+  const existingRows = db
+    .prepare('SELECT key, label FROM categories WHERE user_id = 0')
+    .all();
+  const existingKeys = new Set(existingRows.map((row) => row.key));
+  const existingLabels = new Set(
+    existingRows.map((row) => String(row.label ?? '').toLowerCase()),
+  );
+  const now = new Date().toISOString();
+  let order = Number(
+    db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories WHERE user_id = 0')
+      .get().max ?? 0,
+  );
+
+  for (const row of rows) {
+    const key = String(row.category ?? '').trim();
+    if (!key || existingKeys.has(key)) continue;
+    const builtinIndex = BUILTIN_CATEGORIES.findIndex((item) => item.key === key);
+    if (builtinIndex >= 0) {
+      const category = BUILTIN_CATEGORIES[builtinIndex];
+      if (existingLabels.has(category.label.toLowerCase())) continue;
+      stmt.insertCategoryIgnore.run(
+        0,
+        category.key,
+        category.label,
+        category.short,
+        category.icon,
+        category.en,
+        category.pinyin,
+        category.valueUnits ? JSON.stringify(category.valueUnits) : null,
+        category.valueLabel ?? null,
+        category.namePlaceholder,
+        category.valuePlaceholder,
+        builtinIndex + 1,
+        1,
+        now,
+        now,
+      );
+      existingKeys.add(category.key);
+      existingLabels.add(category.label.toLowerCase());
+    } else {
+      const label = key;
+      if (existingLabels.has(label.toLowerCase())) continue;
+      order += 1;
+      const short = label.length > 6 ? label.slice(0, 6) : label;
+      stmt.insertCategoryIgnore.run(
+        0,
+        key,
+        label,
+        short,
+        'other',
+        key,
+        '',
+        null,
+        null,
+        '如 型号或名称',
+        '如 参数 / 型号（选填）',
+        order,
+        0,
+        now,
+        now,
+      );
+      existingKeys.add(key);
+      existingLabels.add(label.toLowerCase());
+    }
+  }
+}
+
+/** 为某个用户补齐内置类型，并兼容其历史仓位中引用的未知类别。 */
+function ensureUserCategoriesInternal(userId) {
+  const existingRows = db
+    .prepare('SELECT key, label FROM categories WHERE user_id = ?')
+    .all(userId);
+  const existingKeys = new Set(existingRows.map((row) => row.key));
+  const existingLabels = new Set(
+    existingRows.map((row) => String(row.label ?? '').toLowerCase()),
+  );
+  const now = new Date().toISOString();
+  let maxOrder = Number(
+    db
+      .prepare('SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories WHERE user_id = ?')
+      .get(userId).max ?? 0,
+  );
+
+  BUILTIN_CATEGORIES.forEach((category, index) => {
+    if (existingKeys.has(category.key)) return;
+    if (existingLabels.has(category.label.toLowerCase())) return;
+    stmt.insertCategoryIgnore.run(
+      userId,
+      category.key,
+      category.label,
+      category.short,
+      category.icon,
+      category.en,
+      category.pinyin,
+      category.valueUnits ? JSON.stringify(category.valueUnits) : null,
+      category.valueLabel ?? null,
+      category.namePlaceholder,
+      category.valuePlaceholder,
+      index + 1,
+      1,
+      now,
+      now,
+    );
+    existingKeys.add(category.key);
+    existingLabels.add(category.label.toLowerCase());
+    maxOrder = Math.max(maxOrder, index + 1);
+  });
+
+  for (const row of stmt.distinctSlotCategories.all(userId)) {
+    const key = String(row.category ?? '').trim();
+    if (!key || existingKeys.has(key)) continue;
+    if (existingLabels.has(key.toLowerCase())) continue;
+    maxOrder += 1;
+    const short = key.length > 6 ? key.slice(0, 6) : key;
+    stmt.insertCategoryIgnore.run(
+      userId,
+      key,
+      key,
+      short,
+      'other',
+      key,
+      '',
+      null,
+      null,
+      '如 型号或名称',
+      '如 参数 / 型号（选填）',
+      maxOrder,
+      0,
+      now,
+      now,
+    );
+    existingKeys.add(key);
+    existingLabels.add(key.toLowerCase());
+  }
+}
+
+/** 新用户初始化：内置 9 个类型 + 两个空存储集。 */
+export function provisionUserInventory(userId) {
+  if (!Number.isInteger(userId) || userId < 1) {
+    throw new HttpError(400, '用户编号不正确');
+  }
+  withTransaction(() => {
+    ensureUserCategoriesInternal(userId);
+    if (Number(stmt.countSets.get(userId).count) === 0) {
+      const now = new Date().toISOString();
+      stmt.insertSet.run(userId, USER_SET_NAME, USER_SET_NOTE, 1, now, now);
+      stmt.insertSet.run(userId, USER_EXTRA_SET_NAME, USER_EXTRA_SET_NOTE, 2, now, now);
+    }
+  });
+}
+
+/** 初始管理员创建时认领旧版单用户数据与种子数据。 */
+export function claimLegacyDataForUser(userId, username = '') {
+  if (!Number.isInteger(userId) || userId < 1) {
+    throw new HttpError(400, '用户编号不正确');
+  }
+  withTransaction(() => {
+    db.prepare('UPDATE sets SET user_id = ? WHERE user_id IS NULL').run(userId);
+
+    db.prepare(
+      `INSERT OR IGNORE INTO categories
+         (user_id, key, label, short, icon, en, pinyin, value_units, value_label,
+          name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at)
+       SELECT ?, key, label, short, icon, en, pinyin, value_units, value_label,
+          name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at
+       FROM categories WHERE user_id = 0`,
+    ).run(userId);
+    db.prepare('DELETE FROM categories WHERE user_id = 0').run();
+
+    db.prepare(
+      `INSERT OR IGNORE INTO field_options (user_id, field, value, created_at)
+       SELECT ?, field, value, created_at FROM field_options WHERE user_id = 0 ORDER BY id ASC`,
+    ).run(userId);
+    db.prepare('DELETE FROM field_options WHERE user_id = 0').run();
+
+    db.prepare('UPDATE operations SET user_id = ? WHERE user_id IS NULL').run(userId);
+    db.prepare(
+      `UPDATE activity
+       SET user_id = ?,
+           username = CASE WHEN username IS NULL OR username = '' THEN ? ELSE username END
+       WHERE user_id IS NULL`,
+    ).run(userId, username);
+
+    ensureUserCategoriesInternal(userId);
+    if (Number(stmt.countSets.get(userId).count) === 0) {
+      const now = new Date().toISOString();
+      stmt.insertSet.run(userId, USER_SET_NAME, USER_SET_NOTE, 1, now, now);
+      stmt.insertSet.run(userId, USER_EXTRA_SET_NAME, USER_EXTRA_SET_NOTE, 2, now, now);
+    }
+  });
+}
+
+export function getSystemStats() {
+  const users = Number(db.prepare('SELECT COUNT(*) AS count FROM users').get().count);
+  const sets = Number(db.prepare('SELECT COUNT(*) AS count FROM sets').get().count);
+  const occupied = Number(
+    db
+      .prepare(
+        'SELECT COUNT(*) AS count FROM slots JOIN sets ON sets.id = slots.set_id',
+      )
+      .get().count,
+  );
+  return { users, sets, occupied };
+}
+
+/* ------------------------------ 字段规范化 ------------------------------ */
+
+const OPTION_FIELDS = ['package', 'voltage', 'tolerance'];
+const VALUE_UNITS = {
+  resistor: ['Ω', 'kΩ', 'MΩ'],
+  capacitor: ['pF', 'nF', 'µF'],
+};
+const VALUE_UNIT_ALIASES = {
+  Ω: ['ω', 'ohm', 'r'],
+  kΩ: ['kω', 'kohm', 'k'],
+  MΩ: ['mω', 'mohm', 'm'],
+  pF: ['pf'],
+  nF: ['nf'],
+  µF: ['µf', 'μf', 'uf'],
+};
+const NUMERIC_VALUE = /^\d+(?:\.\d+)?$/;
+
+/** 把电阻/电容的手工单位写法（如 47r、9.1k、1.5uf）规范为下拉可选单位。 */
+function canonicalValuedName(category, rawName) {
+  const units = VALUE_UNITS[category];
+  if (!units) return String(rawName ?? '').trim();
+  const name = String(rawName ?? '').trim();
+  if (!name) return '';
+  const lower = name.toLowerCase();
+  const ordered = [...units].sort((a, b) => b.length - a.length);
+  for (const unit of ordered) {
+    const aliases = VALUE_UNIT_ALIASES[unit] ?? [unit.toLowerCase()];
+    for (const alias of aliases) {
+      if (!lower.endsWith(alias)) continue;
+      const numeric = name.slice(0, name.length - alias.length).trim();
+      if (NUMERIC_VALUE.test(numeric)) return `${numeric}${unit}`;
+    }
+  }
+  if (NUMERIC_VALUE.test(name)) return `${name}${units[0]}`;
+  return name;
+}
+
+function canonicalVoltage(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const plain = text.match(/^(\d+(?:\.\d+)?)\s*[vV]$/);
+  if (plain) return `${plain[1]}V`;
+  const prefixed = text.match(/^(\d+(?:\.\d+)?)\s*([kKmMuU])[vV]$/);
+  if (prefixed) return `${prefixed[1]}${prefixed[2].toLowerCase()}V`;
+  return text;
+}
+
+function canonicalTolerance(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  let normalized = text.replace(/^\+\s*\/\s*-/, '±').replace(/^\+\s*-\s*/, '±');
+  normalized = normalized.replace(/^±\s*/, '±');
+  const percent = normalized.match(/^±?(\d+(?:\.\d+)?)\s*%$/);
+  if (percent) return `±${percent[1]}%`;
+  const pf = normalized.match(/^±(\d+(?:\.\d+)?)\s*pf$/i);
+  if (pf) return `±${pf[1]}pF`;
+  return text;
+}
+
+function rememberFieldOptions(payload, at) {
+  const userId = requireActorId();
+  rememberFieldOptionsFor(userId, payload, at);
+}
+
+function listFieldOptions() {
+  const userId = requireActorId();
+  const result = { package: [], voltage: [], tolerance: [] };
+  for (const row of stmt.listFieldOptions.all(userId)) {
+    if (Array.isArray(result[row.field])) result[row.field].push(row.value);
+  }
+  return result;
+}
+
+/* ------------------------------ 元器件类型 ------------------------------ */
+
+export function listCategories() {
+  const userId = requireActorId();
+  return stmt.allCategories.all(userId).map(rowToCategory);
+}
+
+function normalizeCategoryLabel(raw) {
+  const label = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  if (!label) {
+    throw new HttpError(400, '请填写类型名称', { field: 'label' });
+  }
+  if (label.length > CATEGORY_NAME_MAX) {
+    throw new HttpError(400, `类型名称不能超过 ${CATEGORY_NAME_MAX} 个字符`, {
+      field: 'label',
+    });
+  }
+  return label;
+}
+
+function normalizeCategoryIcon(raw) {
+  const icon = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^[a-z0-9_-]{1,24}$/.test(icon)) {
+    throw new HttpError(400, '请选择有效的图标', { field: 'icon' });
+  }
+  return icon;
+}
+
+export function createCategory(input) {
+  const userId = requireActorId();
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const label = normalizeCategoryLabel(input.label);
+  const icon = normalizeCategoryIcon(input.icon ?? 'other');
+  if (stmt.findCategoryByLabel.get(userId, label, '')) {
+    throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
+  }
+
+  const now = new Date().toISOString();
+  return withTransaction(() => {
+    let key = '';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const candidate = `custom_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      if (!stmt.getCategoryRow.get(userId, candidate)) {
+        key = candidate;
+        break;
+      }
+    }
+    if (!key) {
+      throw new HttpError(500, '无法生成类型标识，请重试');
+    }
+    const order = Number(stmt.maxCategoryOrder.get(userId).max ?? 0) + 1;
+    const short = label.length > 6 ? label.slice(0, 6) : label;
+    stmt.insertCategory.run(
+      userId,
+      key,
+      label,
+      short,
+      icon,
+      label,
+      '',
+      null,
+      null,
+      '如 型号或名称',
+      '如 参数 / 型号（选填）',
+      order,
+      0,
+      now,
+      now,
+    );
+    return rowToCategory(stmt.getCategoryRow.get(userId, key));
+  });
+}
+
+export function updateCategory(key, input) {
+  const userId = requireActorId();
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new HttpError(400, '类型标识不正确');
+  }
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const row = stmt.getCategoryRow.get(userId, key);
+  if (!row) {
+    throw new HttpError(404, '类型不存在');
+  }
+
+  let label = row.label;
+  if (input.label !== undefined) {
+    label = normalizeCategoryLabel(input.label);
+    if (stmt.findCategoryByLabel.get(userId, label, key)) {
+      throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
+    }
+  }
+  let icon = row.icon;
+  if (input.icon !== undefined) {
+    icon = normalizeCategoryIcon(input.icon);
+  }
+  const short = row.built_in
+    ? row.short || label
+    : label.length > 6
+      ? label.slice(0, 6)
+      : label;
+  const now = new Date().toISOString();
+  stmt.updateCategory.run(label, short, icon, now, userId, key);
+  return rowToCategory(stmt.getCategoryRow.get(userId, key));
+}
+
+export function deleteCategory(key) {
+  const userId = requireActorId();
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new HttpError(400, '类型标识不正确');
+  }
+  const row = stmt.getCategoryRow.get(userId, key);
+  if (!row) {
+    throw new HttpError(404, '类型不存在');
+  }
+  if (key === 'other') {
+    throw new HttpError(400, '「其他」是兜底类型，不能删除');
+  }
+  const usage = Number(stmt.countCategoryUsage.get(userId, key).count ?? 0);
+  if (usage > 0) {
+    throw new HttpError(
+      409,
+      `类型「${row.label}」下仍有 ${usage} 个元器件，请先清空或修改这些仓位`,
+    );
+  }
+  stmt.deleteCategory.run(userId, key);
+  return rowToCategory(row);
+}
+
+/* ------------------------------- 存储集 ------------------------------- */
 
 function assertSetId(setId) {
   if (!Number.isInteger(setId) || setId < 1) {
@@ -952,7 +1728,166 @@ function readSetFields(input, existing = null) {
   return { name, note };
 }
 
+export function listSets() {
+  const userId = requireActorId();
+  return stmt.allSets.all(userId).map(rowToSet);
+}
+
+export function getSet(setId) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  const row = stmt.getSetRow.get(setId, userId);
+  if (!row) throw new HttpError(404, '存储集不存在');
+  return rowToSet(row);
+}
+
+function assertSetNameAvailable(name, exceptId = 0) {
+  const userId = requireActorId();
+  const duplicate = stmt.findSetByName.get(userId, name, exceptId);
+  if (duplicate) {
+    throw new HttpError(409, `已存在名为「${name}」的存储集`, { field: 'name' });
+  }
+}
+
+export function createSet(input) {
+  const userId = requireActorId();
+  const { name, note } = readSetFields(input);
+  assertSetNameAvailable(name);
+  const now = new Date().toISOString();
+  const setId = withTransaction(() => {
+    const { max } = stmt.maxOrder.get(userId);
+    const result = stmt.insertSet.run(userId, name, note, Number(max) + 1, now, now);
+    const newId = Number(result.lastInsertRowid);
+    const row = stmt.getRawSetRow.get(newId, userId);
+    const label = `新建存储集「${name}」`;
+    recordOperation({
+      kind: 'set.create',
+      label,
+      setId: newId,
+      setName: name,
+      before: null,
+      after: snapshotSetRow(row),
+      at: now,
+    });
+    logActivity(newId, name, 'set-create', null, `创建存储集「${name}」`, now);
+    return newId;
+  });
+  return getSet(setId);
+}
+
+export function updateSet(setId, input) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  const existing = getSet(setId);
+  const { name, note } = readSetFields(input, existing);
+  assertSetNameAvailable(name, setId);
+  const now = new Date().toISOString();
+  withTransaction(() => {
+    const beforeRow = stmt.getRawSetRow.get(setId, userId);
+    if (!beforeRow) throw new HttpError(404, '存储集不存在');
+    stmt.updateSet.run(name, note, now, setId, userId);
+    const afterRow = stmt.getRawSetRow.get(setId, userId);
+    const label =
+      name !== beforeRow.name
+        ? `重命名存储集「${beforeRow.name}」→「${name}」`
+        : `修改存储集「${name}」的备注`;
+    recordOperation({
+      kind: 'set.update',
+      label,
+      setId,
+      setName: name,
+      before: snapshotSetRow(beforeRow),
+      after: snapshotSetRow(afterRow),
+      at: now,
+    });
+    const summary =
+      name !== beforeRow.name
+        ? `存储集「${beforeRow.name}」重命名为「${name}」`
+        : `更新存储集「${name}」的信息`;
+    logActivity(setId, name, 'set-update', null, summary, now);
+  });
+  return getSet(setId);
+}
+
+export function deleteSet(setId) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  return withTransaction(() => {
+    const existing = getSet(setId);
+    const { count } = stmt.countSets.get(userId);
+    if (Number(count) <= 1) {
+      throw new HttpError(400, '至少需要保留一个存储集');
+    }
+    if (existing.occupied > 0) {
+      throw new HttpError(
+        409,
+        `存储集「${existing.name}」内仍有 ${existing.occupied} 个元器件，请先清空后再删除`,
+      );
+    }
+    const beforeRow = stmt.getRawSetRow.get(setId, userId);
+    const now = new Date().toISOString();
+    stmt.deleteSet.run(setId, userId);
+    recordOperation({
+      kind: 'set.delete',
+      label: `删除存储集「${existing.name}」`,
+      setId,
+      setName: existing.name,
+      before: snapshotSetRow(beforeRow),
+      after: null,
+      at: now,
+    });
+    return existing;
+  });
+}
+
+export function moveSet(setId, direction) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  if (direction !== 'up' && direction !== 'down') {
+    throw new HttpError(400, '移动方向只能是 up 或 down', { field: 'direction' });
+  }
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const ids = stmt.allSetIdsOrdered.all(userId).map((row) => row.id);
+    const index = ids.indexOf(setId);
+    const targetIndex = index + (direction === 'up' ? -1 : 1);
+    if (targetIndex < 0) {
+      throw new HttpError(400, `存储集「${set.name}」已经在最前面`, {
+        field: 'direction',
+      });
+    }
+    if (targetIndex >= ids.length) {
+      throw new HttpError(400, `存储集「${set.name}」已经在最后面`, {
+        field: 'direction',
+      });
+    }
+
+    const before = [...ids];
+    [ids[index], ids[targetIndex]] = [ids[targetIndex], ids[index]];
+    ids.forEach((id, orderIndex) => {
+      stmt.updateSetSortOrder.run(orderIndex + 1, id, userId);
+    });
+
+    const label = `${direction === 'up' ? '上移' : '下移'}存储集「${set.name}」`;
+    const now = new Date().toISOString();
+    recordOperation({
+      kind: 'set.move',
+      label,
+      setId,
+      setName: set.name,
+      before,
+      after: [...ids],
+      at: now,
+    });
+    logActivity(setId, set.name, 'move', null, label, now);
+    return listSets();
+  });
+}
+
+/* ------------------------------- 仓位 ------------------------------- */
+
 function normalizePayload(input, existing = null) {
+  const userId = requireActorId();
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
     throw new HttpError(400, '请求内容格式不正确');
   }
@@ -963,7 +1898,7 @@ function normalizePayload(input, existing = null) {
   if (!category) {
     throw new HttpError(400, '请选择有效的元器件类别', { field: 'category' });
   }
-  if (!stmt.getCategoryRow.get(category)) {
+  if (!stmt.getCategoryRow.get(userId, category)) {
     throw new HttpError(400, '请选择有效的元器件类别', { field: 'category' });
   }
 
@@ -1043,445 +1978,6 @@ function normalizePayload(input, existing = null) {
     tags,
   };
 }
-
-const OPTION_FIELDS = ['package', 'voltage', 'tolerance'];
-const VALUE_UNITS = {
-  resistor: ['Ω', 'kΩ', 'MΩ'],
-  capacitor: ['pF', 'nF', 'µF'],
-};
-const VALUE_UNIT_ALIASES = {
-  Ω: ['ω', 'ohm', 'r'],
-  kΩ: ['kω', 'kohm', 'k'],
-  MΩ: ['mω', 'mohm', 'm'],
-  pF: ['pf'],
-  nF: ['nf'],
-  µF: ['µf', 'μf', 'uf'],
-};
-const NUMERIC_VALUE = /^\d+(?:\.\d+)?$/;
-
-/** 把电阻/电容的手工单位写法（如 47r、9.1k、1.5uf）规范为下拉可选单位。 */
-function canonicalValuedName(category, rawName) {
-  const units = VALUE_UNITS[category];
-  if (!units) return String(rawName ?? '').trim();
-  const name = String(rawName ?? '').trim();
-  if (!name) return '';
-  const lower = name.toLowerCase();
-  const ordered = [...units].sort((a, b) => b.length - a.length);
-  for (const unit of ordered) {
-    const aliases = VALUE_UNIT_ALIASES[unit] ?? [unit.toLowerCase()];
-    for (const alias of aliases) {
-      if (!lower.endsWith(alias)) continue;
-      const numeric = name.slice(0, name.length - alias.length).trim();
-      if (NUMERIC_VALUE.test(numeric)) return `${numeric}${unit}`;
-    }
-  }
-  if (NUMERIC_VALUE.test(name)) return `${name}${units[0]}`;
-  return name;
-}
-
-function canonicalVoltage(raw) {
-  const text = String(raw ?? '').trim();
-  if (!text) return '';
-  const plain = text.match(/^(\d+(?:\.\d+)?)\s*[vV]$/);
-  if (plain) return `${plain[1]}V`;
-  const prefixed = text.match(/^(\d+(?:\.\d+)?)\s*([kKmMuU])[vV]$/);
-  if (prefixed) return `${prefixed[1]}${prefixed[2].toLowerCase()}V`;
-  return text;
-}
-
-function canonicalTolerance(raw) {
-  const text = String(raw ?? '').trim();
-  if (!text) return '';
-  let normalized = text.replace(/^\+\s*\/\s*-/, '±').replace(/^\+\s*-\s*/, '±');
-  normalized = normalized.replace(/^±\s*/, '±');
-  const percent = normalized.match(/^±?(\d+(?:\.\d+)?)\s*%$/);
-  if (percent) return `±${percent[1]}%`;
-  const pf = normalized.match(/^±(\d+(?:\.\d+)?)\s*pf$/i);
-  if (pf) return `±${pf[1]}pF`;
-  return text;
-}
-
-function rememberFieldOption(field, rawValue, at = new Date().toISOString()) {
-  const value = String(rawValue ?? '').trim();
-  if (!value) return;
-  stmt.insertFieldOption.run(field, value, at);
-}
-
-function rememberFieldOptions(payload, at) {
-  for (const field of OPTION_FIELDS) rememberFieldOption(field, payload[field], at);
-}
-
-function listFieldOptions() {
-  const result = { package: [], voltage: [], tolerance: [] };
-  for (const row of stmt.listFieldOptions.all()) {
-    if (Array.isArray(result[row.field])) result[row.field].push(row.value);
-  }
-  return result;
-}
-
-/** 启动时修正历史仓位中的手工单位/大小写写法，并回填下拉参数选项。 */
-function normalizeExistingSlotData() {
-  const rows = db
-    .prepare('SELECT set_id, position, category, name, package, voltage, tolerance FROM slots')
-    .all();
-  const update = db.prepare(
-    'UPDATE slots SET name = ?, voltage = ?, tolerance = ? WHERE set_id = ? AND position = ?',
-  );
-  const now = new Date().toISOString();
-  let changed = 0;
-  for (const row of rows) {
-    const name = canonicalValuedName(row.category, row.name);
-    const voltage = canonicalVoltage(row.voltage);
-    const tolerance = canonicalTolerance(row.tolerance);
-    if (name !== row.name || voltage !== row.voltage || tolerance !== row.tolerance) {
-      update.run(name, voltage, tolerance, row.set_id, row.position);
-      changed += 1;
-    }
-    rememberFieldOptions({ package: row.package, voltage, tolerance }, now);
-  }
-  if (changed > 0) {
-    console.log(`[the-ic] 已规范 ${changed} 个仓位的单位与参数写法`);
-  }
-}
-
-/* ------------------------------ 元器件类型 ------------------------------ */
-
-export function listCategories() {
-  return stmt.allCategories.all().map(rowToCategory);
-}
-
-function normalizeCategoryLabel(raw) {
-  const label = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
-  if (!label) {
-    throw new HttpError(400, '请填写类型名称', { field: 'label' });
-  }
-  if (label.length > CATEGORY_NAME_MAX) {
-    throw new HttpError(400, `类型名称不能超过 ${CATEGORY_NAME_MAX} 个字符`, {
-      field: 'label',
-    });
-  }
-  return label;
-}
-
-function normalizeCategoryIcon(raw) {
-  const icon = typeof raw === 'string' ? raw.trim() : '';
-  if (!/^[a-z0-9_-]{1,24}$/.test(icon)) {
-    throw new HttpError(400, '请选择有效的图标', { field: 'icon' });
-  }
-  return icon;
-}
-
-function ensureCategories() {
-  const now = new Date().toISOString();
-  if (Number(stmt.countCategories.get().count) === 0) {
-    BUILTIN_CATEGORIES.forEach((category, index) => {
-      stmt.insertCategory.run(
-        category.key,
-        category.label,
-        category.short,
-        category.icon,
-        category.en,
-        category.pinyin,
-        category.valueUnits ? JSON.stringify(category.valueUnits) : null,
-        category.valueLabel ?? null,
-        category.namePlaceholder,
-        category.valuePlaceholder,
-        index + 1,
-        1,
-        now,
-        now,
-      );
-    });
-  }
-
-  const existing = new Set(stmt.allCategories.all().map((row) => row.key));
-  let order = Number(stmt.maxCategoryOrder.get().max ?? 0);
-  for (const row of stmt.distinctSlotCategories.all()) {
-    const key = String(row.category ?? '').trim();
-    if (!key || existing.has(key)) continue;
-    order += 1;
-    const short = key.length > 6 ? key.slice(0, 6) : key;
-    stmt.insertCategory.run(
-      key,
-      key,
-      short,
-      'other',
-      key,
-      '',
-      null,
-      null,
-      '如 型号或名称',
-      '如 参数 / 型号（选填）',
-      order,
-      0,
-      now,
-      now,
-    );
-    existing.add(key);
-  }
-}
-
-export function createCategory(input) {
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new HttpError(400, '请求内容格式不正确');
-  }
-  const label = normalizeCategoryLabel(input.label);
-  const icon = normalizeCategoryIcon(input.icon ?? 'other');
-  if (stmt.findCategoryByLabel.get(label, '')) {
-    throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
-  }
-
-  const now = new Date().toISOString();
-  return withTransaction(() => {
-    let key = '';
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      const candidate = `custom_${Date.now().toString(36)}_${Math.random()
-        .toString(36)
-        .slice(2, 6)}`;
-      if (!stmt.getCategoryRow.get(candidate)) {
-        key = candidate;
-        break;
-      }
-    }
-    if (!key) {
-      throw new HttpError(500, '无法生成类型标识，请重试');
-    }
-    const order = Number(stmt.maxCategoryOrder.get().max ?? 0) + 1;
-    const short = label.length > 6 ? label.slice(0, 6) : label;
-    stmt.insertCategory.run(
-      key,
-      label,
-      short,
-      icon,
-      label,
-      '',
-      null,
-      null,
-      '如 型号或名称',
-      '如 参数 / 型号（选填）',
-      order,
-      0,
-      now,
-      now,
-    );
-    return rowToCategory(stmt.getCategoryRow.get(key));
-  });
-}
-
-export function updateCategory(key, input) {
-  if (typeof key !== 'string' || !key.trim()) {
-    throw new HttpError(400, '类型标识不正确');
-  }
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
-    throw new HttpError(400, '请求内容格式不正确');
-  }
-  const row = stmt.getCategoryRow.get(key);
-  if (!row) {
-    throw new HttpError(404, '类型不存在');
-  }
-
-  let label = row.label;
-  if (input.label !== undefined) {
-    label = normalizeCategoryLabel(input.label);
-    if (stmt.findCategoryByLabel.get(label, key)) {
-      throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
-    }
-  }
-  let icon = row.icon;
-  if (input.icon !== undefined) {
-    icon = normalizeCategoryIcon(input.icon);
-  }
-  const short = row.built_in
-    ? row.short || label
-    : label.length > 6
-      ? label.slice(0, 6)
-      : label;
-  const now = new Date().toISOString();
-  stmt.updateCategory.run(label, short, icon, now, key);
-  return rowToCategory(stmt.getCategoryRow.get(key));
-}
-
-export function deleteCategory(key) {
-  if (typeof key !== 'string' || !key.trim()) {
-    throw new HttpError(400, '类型标识不正确');
-  }
-  const row = stmt.getCategoryRow.get(key);
-  if (!row) {
-    throw new HttpError(404, '类型不存在');
-  }
-  if (key === 'other') {
-    throw new HttpError(400, '「其他」是兜底类型，不能删除');
-  }
-  const usage = Number(stmt.countCategoryUsage.get(key).count ?? 0);
-  if (usage > 0) {
-    throw new HttpError(
-      409,
-      `类型「${row.label}」下仍有 ${usage} 个元器件，请先清空或修改这些仓位`,
-    );
-  }
-  stmt.deleteCategory.run(key);
-  return rowToCategory(row);
-}
-
-migrateLegacyIfNeeded();
-createSchema();
-prepareStatements();
-ensureCategories();
-seedIfEmpty();
-normalizeExistingSlotData();
-
-/* ------------------------------- 存储集 ------------------------------- */
-
-export function listSets() {
-  return stmt.allSets.all().map(rowToSet);
-}
-
-export function getSet(setId) {
-  assertSetId(setId);
-  const row = stmt.getSetRow.get(setId);
-  if (!row) throw new HttpError(404, '存储集不存在');
-  return rowToSet(row);
-}
-
-function assertSetNameAvailable(name, exceptId = 0) {
-  const duplicate = stmt.findSetByName.get(name, exceptId);
-  if (duplicate) {
-    throw new HttpError(409, `已存在名为「${name}」的存储集`, { field: 'name' });
-  }
-}
-
-export function createSet(input) {
-  const { name, note } = readSetFields(input);
-  assertSetNameAvailable(name);
-  const now = new Date().toISOString();
-  const setId = withTransaction(() => {
-    const { max } = stmt.maxOrder.get();
-    const result = stmt.insertSet.run(name, note, Number(max) + 1, now, now);
-    const newId = Number(result.lastInsertRowid);
-    const row = stmt.getRawSetRow.get(newId);
-    const label = `新建存储集「${name}」`;
-    recordOperation({
-      kind: 'set.create',
-      label,
-      setId: newId,
-      setName: name,
-      before: null,
-      after: snapshotSetRow(row),
-      at: now,
-    });
-    logActivity(newId, name, 'set-create', null, `创建存储集「${name}」`, now);
-    return newId;
-  });
-  return getSet(setId);
-}
-
-export function updateSet(setId, input) {
-  assertSetId(setId);
-  const existing = getSet(setId);
-  const { name, note } = readSetFields(input, existing);
-  assertSetNameAvailable(name, setId);
-  const now = new Date().toISOString();
-  withTransaction(() => {
-    const beforeRow = stmt.getRawSetRow.get(setId);
-    if (!beforeRow) throw new HttpError(404, '存储集不存在');
-    stmt.updateSet.run(name, note, now, setId);
-    const afterRow = stmt.getRawSetRow.get(setId);
-    const label =
-      name !== beforeRow.name
-        ? `重命名存储集「${beforeRow.name}」→「${name}」`
-        : `修改存储集「${name}」的备注`;
-    recordOperation({
-      kind: 'set.update',
-      label,
-      setId,
-      setName: name,
-      before: snapshotSetRow(beforeRow),
-      after: snapshotSetRow(afterRow),
-      at: now,
-    });
-    const summary =
-      name !== beforeRow.name
-        ? `存储集「${beforeRow.name}」重命名为「${name}」`
-        : `更新存储集「${name}」的信息`;
-    logActivity(setId, name, 'set-update', null, summary, now);
-  });
-  return getSet(setId);
-}
-
-export function deleteSet(setId) {
-  assertSetId(setId);
-  return withTransaction(() => {
-    const existing = getSet(setId);
-    const { count } = stmt.countSets.get();
-    if (Number(count) <= 1) {
-      throw new HttpError(400, '至少需要保留一个存储集');
-    }
-    if (existing.occupied > 0) {
-      throw new HttpError(
-        409,
-        `存储集「${existing.name}」内仍有 ${existing.occupied} 个元器件，请先清空后再删除`,
-      );
-    }
-    const beforeRow = stmt.getRawSetRow.get(setId);
-    const now = new Date().toISOString();
-    stmt.deleteSet.run(setId);
-    recordOperation({
-      kind: 'set.delete',
-      label: `删除存储集「${existing.name}」`,
-      setId,
-      setName: existing.name,
-      before: snapshotSetRow(beforeRow),
-      after: null,
-      at: now,
-    });
-    return existing;
-  });
-}
-
-export function moveSet(setId, direction) {
-  assertSetId(setId);
-  if (direction !== 'up' && direction !== 'down') {
-    throw new HttpError(400, '移动方向只能是 up 或 down', { field: 'direction' });
-  }
-  return withTransaction(() => {
-    const set = getSet(setId);
-    const ids = stmt.allSetIdsOrdered.all().map((row) => row.id);
-    const index = ids.indexOf(setId);
-    const targetIndex = index + (direction === 'up' ? -1 : 1);
-    if (targetIndex < 0) {
-      throw new HttpError(400, `存储集「${set.name}」已经在最前面`, {
-        field: 'direction',
-      });
-    }
-    if (targetIndex >= ids.length) {
-      throw new HttpError(400, `存储集「${set.name}」已经在最后面`, {
-        field: 'direction',
-      });
-    }
-
-    const before = [...ids];
-    [ids[index], ids[targetIndex]] = [ids[targetIndex], ids[index]];
-    ids.forEach((id, orderIndex) => {
-      stmt.updateSetSortOrder.run(orderIndex + 1, id);
-    });
-
-    const label = `${direction === 'up' ? '上移' : '下移'}存储集「${set.name}」`;
-    const now = new Date().toISOString();
-    recordOperation({
-      kind: 'set.move',
-      label,
-      setId,
-      setName: set.name,
-      before,
-      after: [...ids],
-      at: now,
-    });
-    logActivity(setId, set.name, 'move', null, label, now);
-    return listSets();
-  });
-}
-
-/* ------------------------------- 仓位 ------------------------------- */
 
 export function listSlots(setId) {
   const set = getSet(setId);
@@ -1687,11 +2183,13 @@ export function moveSlot(setId, fromPosition, toPosition) {
 }
 
 export function listActivity(setId, limit = 8) {
+  const userId = requireActorId();
   assertSetId(setId);
   getSet(setId);
   const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 50) : 8;
-  return stmt.listActivity.all(setId, safeLimit).map((row) => ({
+  return stmt.listActivity.all(setId, userId, safeLimit).map((row) => ({
     id: row.id,
+    username: row.display_username ?? row.username ?? '',
     setId: row.set_id,
     setName: row.set_name,
     position: row.position,
@@ -1701,4 +2199,11 @@ export function listActivity(setId, limit = 8) {
   }));
 }
 
-export { dbPath };
+/* --------------------------------- 启动初始化 --------------------------------- */
+
+migrateLegacySlotsIfNeeded();
+applyTargetSchema();
+prepareStatements();
+seedIfEmpty();
+normalizeExistingSlotData();
+backfillLegacyCategories();

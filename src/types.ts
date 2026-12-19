@@ -62,6 +62,8 @@ export interface StorageSet {
 
 export interface ActivityItem {
   id: number;
+  userId?: number | null;
+  username?: string;
   setId: number | null;
   setName: string;
   position: number | null;
@@ -122,4 +124,70 @@ export interface SearchTarget {
 export interface SearchCommitTarget {
   setId: number;
   slot: Slot;
+}
+
+/* ----------------------------- 账号与管理员 ----------------------------- */
+
+export type UserRole = 'admin' | 'user';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  disabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AdminUser extends AuthUser {
+  setCount: number;
+  occupiedCount: number;
+  activeSessions: number;
+}
+
+export interface AdminOverview {
+  users: { total: number; active: number; disabled: number; admins: number };
+  sets: number;
+  occupiedSlots: number;
+  totalSlots: number;
+  categories: number;
+  dbSizeBytes: number;
+  backups: number;
+  uptimeSeconds: number;
+  nodeVersion: string;
+  startedAt: string;
+}
+
+export interface AdminActivityItem {
+  id: number;
+  userId: number | null;
+  username: string;
+  setId: number | null;
+  setName: string;
+  position: number | null;
+  action: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface BackupInfo {
+  name: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface AdminCreateUserPayload {
+  username: string;
+  displayName?: string;
+  password: string;
+  role?: UserRole;
+}
+
+export interface AdminUpdateUserPayload {
+  displayName?: string;
+  role?: UserRole;
+  disabled?: boolean;
+  password?: string;
 }

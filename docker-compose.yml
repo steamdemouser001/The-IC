@@ -1,0 +1,49 @@
+services:
+  the-ic:
+    image: ghcr.io/steamdemouser001/the-ic:server
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: the-ic
+    restart: unless-stopped
+    ports:
+      # 宿主机端口可通过 .env 中的 IC_PORT 配置；容器内固定监听 3001
+      - "${IC_PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      IC_DATA_DIR: /data
+      # 首次启动创建管理员账号；未设置密码时后端生成随机密码并打印到启动日志一次
+      IC_ADMIN_USERNAME: ${IC_ADMIN_USERNAME:-admin}
+      IC_ADMIN_PASSWORD: ${IC_ADMIN_PASSWORD:-}
+      IC_SESSION_DAYS: ${IC_SESSION_DAYS:-7}
+      IC_COOKIE_SECURE: ${IC_COOKIE_SECURE:-auto}
+      IC_TRUST_PROXY: ${IC_TRUST_PROXY:-loopback}
+      IC_AUTO_BACKUP: ${IC_AUTO_BACKUP:-1}
+      IC_BACKUP_KEEP: ${IC_BACKUP_KEEP:-14}
+      IC_BACKUP_INTERVAL_HOURS: ${IC_BACKUP_INTERVAL_HOURS:-24}
+      TZ: ${TZ:-Asia/Shanghai}
+      # 可选：覆盖 SQLite 路径，默认 ${IC_DATA_DIR}/inventory.db（按需取消注释）
+      # IC_DB_PATH: /data/inventory.db
+    volumes:
+      # 命名卷持久化 SQLite 数据库与备份；docker compose down 不会删除数据
+      - the-ic-data:/data
+      # 如更希望直接使用宿主机目录，可注释上一行并改用 bind mount：
+      # - ./data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # docker compose down 保留数据；docker compose down -v 会删除该卷及其中所有数据
+  the-ic-data:

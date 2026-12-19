@@ -319,8 +319,17 @@ export function Inspector({
               <ul className="activity-list">
                 {activity.slice(0, 5).map((item) => (
                   <li key={item.id}>
-                    <time dateTime={item.createdAt}>{formatActivityTime(item.createdAt)}</time>
-                    <span>{item.summary}</span>
+                    <time dateTime={item.createdAt} title={formatDateTime(item.createdAt)}>
+                      {formatActivityTime(item.createdAt)}
+                    </time>
+                    <span className="activity-copy">
+                      {item.username && (
+                        <span className="activity-user" title={`操作人：${item.username}`}>
+                          {item.username}
+                        </span>
+                      )}
+                      <span className="activity-summary">{item.summary}</span>
+                    </span>
                   </li>
                 ))}
               </ul>

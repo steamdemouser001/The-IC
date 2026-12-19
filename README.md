@@ -1,122 +1,205 @@
-# THE IC · 10×10 元器件仓位库
+# THE IC · 10×10 元器件仓位库 · 服务器版
 
 > 给每一颗电阻、电容和芯片一个固定坐标。10 × 10 共 100 个物理仓位，网站用同样的 10 × 10 画布一一对应。
+> 本分支（`server`）面向**服务器 Docker 持久化部署**，新增密码登录、多用户独立库存、管理面板与自动备份。
 
 [![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.5-2f6f4e?style=flat-square)](https://nodejs.org/)
 [![React](https://img.shields.io/badge/React-19-2d5ea8?style=flat-square)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-7-8b5cf6?style=flat-square)](https://vite.dev/)
-[![SQLite](https://img.shields.io/badge/SQLite-WAL-1c1f1b?style=flat-square)](https://www.sqlite.org/)
-[![Docker](https://img.shields.io/badge/Docker-ready-2496ed?style=flat-square)](https://github.com/steamdemouser001/The-IC/tree/server)
+[![Docker](https://img.shields.io/badge/Docker-ready-2496ed?style=flat-square)](https://www.docker.com/)
+[![GHCR](https://img.shields.io/badge/ghcr.io-the--ic-6b4fbb?style=flat-square)](https://github.com/steamdemouser001/The-IC/pkgs/container/the-ic)
+[![CI](https://github.com/steamdemouser001/The-IC/actions/workflows/ci.yml/badge.svg?branch=server)](https://github.com/steamdemouser001/The-IC/actions/workflows/ci.yml)
 
-![THE IC 主界面](docs/images/canvas.png)
+![登录页](docs/images/login.png)
 
-<p align="center"><sub>可缩放 10×10 画布 · 固定字号四级信息密度 · 选中仓位即时查看详情</sub></p>
+<p align="center"><sub>服务器版登录页 · 账号由管理员在管理面板创建 · 会话保持 7 天</sub></p>
 
-## 亮点
+## 服务器版新增能力
 
-- **所见即所得的仓位画布**：滚轮以指针为锚点缩放、拖拽平移、`+` / `-` / `0` / `1` 快捷键与浮动缩放条；缩放时文字保持固定像素字号，并自动切换四级信息密度。
-- **为电子元器件设计的结构化录入**：电阻按「数值 + Ω / kΩ / MΩ」、电容按「数值 + pF / nF / µF」录入，名称自动带单位；封装、耐压、误差使用同一套统一下拉浮层，可输入自定义值并自动沉淀为候选项。
-- **模糊 + 正则双模式搜索**：多字段匹配、子序列缩写、`Ω/ohm`、`µF/uF` 等单位别名；方向键预览定位，回车打开详情，支持跨存储集搜索。
-- **完整的操作回撤**：入库、编辑、清空、迁移、存储集增删改与调序均记录前后快照，可按线性历史撤销 / 重做，重启后仍可继续。
-- **可自定义的元器件类型**：内置 9 类并支持新增、删除、更换图标（17 种预设），类型变动即时同步到画布、搜索、统计与表单。
-- **服务器版可用 Docker 持久化部署**：`server` 分支新增密码登录、管理面板、多用户独立库存与自动备份，并提供 GHCR 镜像与 GitHub Actions。
+| 能力 | 说明 |
+| --- | --- |
+| **密码登录** | scrypt 加盐哈希存储密码、HttpOnly + SameSite=Lax 会话 Cookie、登录失败限流、安全响应头（CSP 等）；支持登录后修改密码。 |
+| **多用户独立库存** | 每个用户拥有彼此不可见的存储集、仓位、元器件类型（含自定义类型）、自定义下拉选项、撤销/重做历史与活动记录。 |
+| **管理面板** | 管理员可创建 / 停用 / 启用 / 删除用户、重置密码、调整角色；查看系统概览、全局操作日志；创建、列出并下载数据库备份。 |
+| **Docker 持久化** | 多阶段构建、非 root 运行、`/data` 命名卷保存 SQLite 数据库与备份、健康检查、优雅退出；启动时及定时自动备份。 |
+| **GitHub Actions + GHCR** | push / PR 自动构建与后端测试；push 到 `server` 分支、打 `v*` 标签或手动触发时构建并推送镜像到 `ghcr.io/steamdemouser001/the-ic`（`:server`、`:latest`、`:sha-…`、`:v*`）。 |
 
-## 界面展示
+> 分支关系：`main` 是面向本机的单用户版本（无需登录）；`server` 是部署到服务器的多用户版本，包含全部原有画布、搜索、表单、撤销与类型管理功能。
 
-### 搜索与自动定位
+## 截图
 
-输入关键词即实时匹配当前集或全部存储集，画布自动移动、放大并高亮命中仓位。
+### 管理面板 · 系统概览与备份
+
+![管理面板概览](docs/images/admin-panel.png)
+
+### 管理面板 · 用户管理
+
+![管理面板用户管理](docs/images/admin-users.png)
+
+### 10×10 画布与搜索
+
+![主界面](docs/images/canvas.png)
 
 ![搜索与自动定位](docs/images/search.png)
 
-### 快速入库与统一表单
+<p align="center"><sub>更多界面：快速入库 <code>docs/images/quick-add.png</code> · 类型管理 <code>docs/images/category-manager.png</code></sub></p>
 
-选类别、填参数、选封装耐压误差；下拉框统一为触发器 + 浮层菜单，表单内即可打开「管理类型」。
+## 快速部署（Docker Compose）
 
-![快速入库](docs/images/quick-add.png)
-
-### 元器件类型管理
-
-新增类型并挑选预设图标，已有类型可随时更换图标；占用中的类型与兜底类型不可删除。
-
-![元器件类型管理](docs/images/category-manager.png)
-
-## 功能
-
-- **可缩放画布**：滚轮 / 触控板缩放（以指针为锚点）、拖拽平移、`+` / `-` / `0` / `1` 快捷键，以及浮动缩放条（缩小、百分比、放大、适应）。
-- **固定字号 + 四级信息密度**（随缩放自动切换）：
-  - `< 60%`：类别图标 + 状态色 + 仓位号（`< 46%` 时隐藏数量角标）
-  - `60% – 98%`：仓位号、类别图标、名称、封装 / 关键参数、数量
-  - `98% – 145%`：增加类别文字、状态文字、封装 / 耐压 / 误差与库存数量
-  - `≥ 145%`：进一步展示备注与标签
-- **状态颜色**：在库（绿）、低库存（琥珀）、缺货（红）、预留（蓝）、空位（灰虚线）；概览面板可按状态筛选并淡化其它格子。
-- **搜索**：
-  - 模糊模式：空格分词、多字段匹配、子序列缩写、`Ω/ohm`、`µF/uF` 等单位别名；
-  - 正则模式：不区分大小写的 JavaScript 正则，非法表达式给出提示与示例；
-  - 搜索范围可选 **当前集 / 所有集**，结果独立下拉展示并高亮命中内容；
-  - 方向键或鼠标选择结果时画布自动移动并放大到对应格子；所有集模式下会先自动切换到目标存储集；
-  - `Enter` 或点击结果定位并打开仓位详情，`Esc` 关闭。
-- **多存储集**：顶栏切换器显示每个存储集的已用数量；支持新建、重命名、删除空存储集，以及在下拉列表中用每行右侧的上 / 下箭头**调换顺序**；至少保留一个存储集。
-- **操作回撤（撤销 / 重做）**：所有写操作记录前后快照，可按线性历史逐步撤销与重做（最多保留 100 步）；支持顶栏按钮、概览面板卡片与快捷键；回撤后自动切回受影响存储集并刷新活动记录。
-- **仓位管理**：点击空位直接快速入库；点击已占用仓位查看详情；支持编辑（与入库一致的弹窗表单，也可双击已占用格子打开）、迁移到当前存储集内任意指定空仓位、清空（带确认与 Toast 撤销）；数量为 0 自动标记缺货。
-- **结构化表单**：电阻与电容按数值 + 单位录入并自动生成名称；封装、耐压、误差提供统一下拉预设，也可直接输入自定义值，保存后新值自动加入下拉；所有下拉框使用统一的触发器 + 浮层菜单样式。
-- **元器件类型管理**：内置 9 个类型，支持新增、删除类型、选择与更换图标；类型变动即时同步到画布、搜索、分类统计与表单。
-- **概览与导出**：占用率、状态筛选、分类构成、最近操作、操作回撤；可导出当前存储集 CSV（UTF-8 带 BOM）。
-- **初始数据**：来自 `合并表.xlsx` 的 44 个仓位（电阻 23、电容 12、其他器件 9）已导入「贴片元件主库」，并附带一个空的「扩展存储集」。
-
-## 服务器 / Docker 部署
-
-`main` 分支是面向本机的单用户版本；需要长期在服务器运行请使用 **[`server` 分支](https://github.com/steamdemouser001/The-IC/tree/server)**，它包含：
-
-- **密码登录**：scrypt 哈希存储密码、HttpOnly 会话 Cookie、登录限流与安全响应头；
-- **多用户独立库存**：每个用户拥有自己的存储集、仓位、类型、自定义选项与撤销历史，数据互相不可见；
-- **管理面板**：管理员可创建 / 停用 / 删除用户、重置密码与角色，查看系统概览、全局操作日志与数据库备份；
-- **Docker 持久化**：多阶段 `Dockerfile`、`docker-compose.yml`、数据卷挂载 `/data`（SQLite WAL + 自动备份），支持健康检查与优雅退出；
-- **GitHub Actions**：CI 构建与后端冒烟测试，并自动构建推送 GHCR 镜像 `ghcr.io/steamdemouser001/the-ic`。
+### 方式一：直接拉取 GHCR 镜像
 
 ```bash
-# 在服务器上
 git clone -b server https://github.com/steamdemouser001/The-IC.git the-ic
 cd the-ic
-cp .env.example .env        # 填写 IC_ADMIN_PASSWORD 等配置
+cp .env.example .env
+# 编辑 .env：至少设置 IC_ADMIN_PASSWORD（≥ 8 位）；建议设置 IC_COOKIE_SECURE=true（配合 HTTPS 反代）
+docker compose pull          # 拉取 ghcr.io/steamdemouser001/the-ic:server
+docker compose up -d
+docker compose logs -f the-ic
+```
+
+> 镜像由 GitHub Actions 在 `server` 分支 push 时自动发布到 GHCR（同时生成 `latest`、`server`、`sha-<短哈希>` 标签；推送 `v*` 标签也会发布对应版本）。若 GHCR 包为私有，请先 `docker login ghcr.io -u <GitHub 用户名>`（使用带 `read:packages` 权限的 token）；新的 GHCR 包默认可能为私有，可在仓库右侧 Packages 设置中改为 Public。首次发布前或 Actions 尚未完成时，请使用下方「本地构建镜像」。
+
+### 方式二：本地构建镜像
+
+```bash
+cp .env.example .env
+# 编辑 .env 中的 IC_ADMIN_PASSWORD
 docker compose up -d --build
 ```
 
-```mermaid
-flowchart LR
-  A[浏览器] -->|HTTPS / 反向代理| B[The-IC 容器]
-  B --> C[Express 静态托管 + REST API]
-  C --> D[(SQLite /data/inventory.db)]
-  D --> E[自动备份 /data/backups]
-  B -.拉取镜像.-> F[ghcr.io/steamdemouser001/the-ic]
-  G[GitHub Actions] -->|build & push| F
+启动后访问 `http://<服务器地址>:3001`（或 `.env` 中 `IC_PORT` 指定的端口）。
+
+- **初始管理员**：首次启动且数据库中没有用户时，按 `IC_ADMIN_USERNAME`（默认 `admin`）与 `IC_ADMIN_PASSWORD` 创建。
+  - 若 `IC_ADMIN_PASSWORD` 留空，后端会生成随机 16 位密码，并**仅在启动日志中打印一次**：`docker compose logs the-ic | grep 初始密码`。
+  - 若显式设置的密码不足 8 位，服务会拒绝启动并提示。
+  - `IC_ADMIN_PASSWORD` 只在首次初始化时生效，修改 `.env` 不会重置已有密码；请登录后通过账号菜单「修改密码」或管理面板重置。
+- **新用户**：由管理员在「管理面板 → 用户管理」创建；每个新用户自动获得内置 9 个元器件类型，以及「我的主库」「扩展存储集」两个空存储集。
+- **老数据迁移**：将旧单用户数据库放入数据卷后首次启动，历史存储集、仓位、类型、下拉选项、撤销历史与活动记录会自动归属给初始管理员，不会丢失。
+
+### 数据持久化
+
+- 容器内 `/data` 挂载命名卷 `the-ic-data`（compose 项目名 + `_the-ic-data`，例如 `the-ic_the-ic-data`）：
+  - `/data/inventory.db`（SQLite，WAL 模式；运行时还有 `-wal` / `-shm`）
+  - `/data/backups/inventory-<时间戳>.db`（自动与手动备份）
+- `docker compose down` **不会**删除数据；`docker compose down -v` 会删除卷及全部数据，请谨慎。
+- 如需直接使用宿主机目录，可注释 `the-ic-data:/data`，改用 `./data:/data`；容器以 `node` 用户（UID 1000）运行，请确保宿主机目录对该 UID 可写。
+- 自动备份由 `IC_AUTO_BACKUP`（默认 `1`）控制：启动时创建一次，并按 `IC_BACKUP_INTERVAL_HOURS`（默认 24 小时）定时创建；保留最近 `IC_BACKUP_KEEP`（默认 14）份。也可在管理面板「立即备份」并下载。
+
+### 备份恢复
+
+建议在停止服务后恢复，以免 WAL 文件与新数据库不一致：
+
+```bash
+docker compose stop the-ic
+# 将下载的备份文件复制进容器数据目录（命名卷示例；项目目录名为 the-ic 时卷名为 the-ic_the-ic-data）
+docker run --rm \
+  -v the-ic_the-ic-data:/data \
+  -v "$PWD":/restore alpine:3.20 sh -c \
+  'rm -f /data/inventory.db /data/inventory.db-wal /data/inventory.db-shm && \
+   cp /restore/inventory-2026-12-19T05-18-20-656Z.db /data/inventory.db && \
+   chown 1000:1000 /data/inventory.db'
+docker compose start the-ic
 ```
 
-> 默认镜像：`ghcr.io/steamdemouser001/the-ic:server`（`server` 分支构建，标签含分支名与提交 SHA）。
+> 使用 bind mount（`./data:/data`）时直接替换 `./data/inventory.db` 并删除 `inventory.db-wal`、`inventory.db-shm` 即可。
 
-## 技术栈
+## HTTPS 反向代理
 
-- 前端：React 19 + TypeScript + Vite 7，原生 CSS，无 UI 组件库与图标库依赖
-- 后端：Node.js（≥ 22.5，内置 `node:sqlite`）+ Express 5
-- 数据库：SQLite（单文件 `inventory.db`，WAL 模式）
-- 开发：`concurrently` 同时启动 API 与 Vite；生产由 Express 托管 `dist/`
-- 部署（`server` 分支）：Docker 多阶段构建 + Docker Compose + 命名数据卷；GitHub Actions 构建、测试与 GHCR 发布
+容器只提供 HTTP（3001），生产环境请在其前面放置 Nginx / Caddy / Traefik 等处理 TLS：
 
-## 快速开始（本地）
+- 示例配置见 [`deploy/nginx.conf.example`](deploy/nginx.conf.example)（80 → 443 跳转、反代到 `127.0.0.1:3001`、传递 `X-Forwarded-Proto` 等）。
+- 反向代理与容器同机时保持 `IC_TRUST_PROXY=loopback`（默认），跨主机或其它代理可按 Express `trust proxy` 语法设为 `1`、IP 或网段。
+- 通过 HTTPS 访问时建议设置 `IC_COOKIE_SECURE=true`（或保留 `auto` 并确保 `X-Forwarded-Proto: https` 被正确传递）。
 
-**一键启动**：Windows 双击 `start.bat`（或在 Git Bash / macOS / Linux 执行 `./start.sh`）。脚本会自动完成依赖安装（首次）、前端构建并启动服务，就绪后自动打开 <http://127.0.0.1:3001>；若服务已在运行则直接打开页面。
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `IC_PORT` | `3001` | **仅 docker-compose**：宿主机映射端口（容器内固定 3001） |
+| `PORT` | `3001` | 服务监听端口（容器内） |
+| `HOST` | `127.0.0.1`（容器内 `0.0.0.0`） | 服务监听地址 |
+| `IC_DATA_DIR` | `server/data`（容器内 `/data`） | 数据目录（数据库与 `backups/`） |
+| `IC_DB_PATH` | `<IC_DATA_DIR>/inventory.db` | 可选，单独指定 SQLite 文件路径；备份目录跟随其所在目录的 `backups/` |
+| `IC_ADMIN_USERNAME` | `admin` | 首次初始化时的管理员用户名（3–24 位字母、数字、`_.-`） |
+| `IC_ADMIN_PASSWORD` | 空（随机生成） | 首次初始化管理员密码（8–128 位）；仅首次生效 |
+| `IC_SESSION_DAYS` | `7` | 登录会话有效天数（1–365） |
+| `IC_COOKIE_SECURE` | `auto` | `true`/`1` 强制 Secure Cookie，`false`/`0` 关闭，`auto` 跟随请求协议 |
+| `IC_TRUST_PROXY` | `loopback` | Express `trust proxy` 设置（`loopback` / `1` / `true` / `false` / IP / 网段） |
+| `IC_AUTO_BACKUP` | `1` | `0` / `false` 关闭启动备份与定时备份 |
+| `IC_BACKUP_KEEP` | `14` | 保留备份文件数量（1–1000） |
+| `IC_BACKUP_INTERVAL_HOURS` | `24` | 定时备份间隔小时数，`0` 禁用定时备份（保留启动备份） |
+| `TZ` | `Asia/Shanghai`（compose） | 时区，影响日志时间与备份命名/定时 |
+
+## 账号、权限与数据模型
+
+- **认证**：`POST /api/auth/login` 成功后在浏览器写入 `the_ic_session` Cookie（`HttpOnly; SameSite=Lax; Path=/`，有效期由 `IC_SESSION_DAYS` 决定；`Secure` 由 `IC_COOKIE_SECURE` 决定）。服务端只保存 token 的 SHA-256 哈希；停用用户、重置/修改密码会吊销相应会话。
+- **密码规则**：8–128 个字符；使用 Node 内置 `crypto.scryptSync`（随机 16 字节盐）存储，验证使用 `timingSafeEqual`。
+- **用户名规则**：3–24 个字符，允许字母、数字、点、下划线、短横线，不区分大小写唯一；显示名称最多 32 个字符。
+- **登录限流**：同一 `IP + 用户名` 10 分钟内失败 5 次后暂时锁定并返回 429。
+- **普通用户**：在自己独立的库存内拥有完整权限——入库、编辑、清空、迁移、撤销/重做、存储集管理、元器件类型管理、CSV 导出。
+- **管理员**：拥有普通用户全部能力，并可进入管理面板管理用户、查看全局统计与操作审计日志、创建/下载系统备份。管理员默认看不到其他用户的库存内容，管理面板仅聚合数量统计与全局日志摘要。
+- **隔离范围**：`sets`、`slots`、`categories`、`field_options`、`operations`（撤销历史，最多 100 步/用户）与 `activity` 全部按 `user_id` 隔离；访问他人的存储集或类型返回 404。删除用户会同时清理其库存、类型、选项、会话与撤销历史，并保留活动日志（记录用户名文本）。
+- **防冲突撤销**：撤销/重做校验仓位版本，若数据在之后已被修改则返回 409 并提示，不会覆盖更新后的数据。
+
+## 安全建议
+
+- 首次部署务必设置强 `IC_ADMIN_PASSWORD`，并在登录后尽快修改初始密码。
+- 生产环境通过 HTTPS 访问，设置 `IC_COOKIE_SECURE=true`，不要把 3001 直接暴露公网。
+- 定期把管理面板下载的备份保存到另一台机器；保留策略之外的备份会自动清理。
+- `.env` 已被 `.gitignore` 忽略，请勿把真实密码或数据卷提交到仓库。
+
+## API 变化
+
+除原有接口外，`server` 分支新增：
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | 公开 | 健康检查（Docker / 反代探活） |
+| POST | `/api/auth/login` | 公开 | `{ username, password }`，成功设置会话 Cookie 并返回 `{ user }` |
+| POST | `/api/auth/logout` | 公开 | 删除当前会话并清除 Cookie |
+| GET | `/api/auth/me` | 需登录 | 当前用户信息，未登录返回 401 |
+| POST | `/api/auth/change-password` | 需登录 | `{ currentPassword, newPassword }`，成功后吊销其它会话 |
+| GET | `/api/admin/overview` | 管理员 | 用户、存储集、仓位、数据库大小、备份数量、运行时概览 |
+| GET / POST | `/api/admin/users` | 管理员 | 用户列表（含存储集数/占用仓位数/活跃会话数）/ 创建用户 |
+| PATCH / DELETE | `/api/admin/users/:id` | 管理员 | 修改显示名、角色、停用状态、重置密码 / 删除用户及其库存 |
+| GET | `/api/admin/activity?limit=100` | 管理员 | 全局最近操作日志（含用户名） |
+| GET / POST | `/api/admin/backups` | 管理员 | 备份列表 / 立即创建备份 |
+| GET | `/api/admin/backups/:name/download` | 管理员 | 下载备份 `.db` 文件 |
+
+- 除 `/api/health` 与 `/api/auth/login`、`/api/auth/logout` 外，所有 `/api/**` 接口都需要登录态；未登录返回 401 `{ error: '请先登录' }`，非管理员访问 admin 接口返回 403。
+- 原有接口路径与响应结构保持不变（`/api/bootstrap`、`/api/sets*`、`/api/categories*`、`/api/undo`、`/api/redo`、`/api/sets/:setId/export.csv` 等），只是数据自动限定在当前登录用户的个人库存内。
+- 所有接口响应带 `Cache-Control: no-store`，并附带 CSP、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等安全头。
+
+## 本地开发与测试
+
+需要 Node.js ≥ 22.5（推荐 22 或 24）。
 
 ```bash
 npm install
-npm run dev      # 前端 http://localhost:5173，API http://127.0.0.1:3001
-# 或构建后由后端统一托管
+# 首次启动前设置初始管理员密码（未设置会生成随机密码并打印在日志中）
+IC_DATA_DIR=./.local-data IC_ADMIN_PASSWORD=your-strong-password npm start
+
+# 开发模式（API + Vite 热更新，前端 http://localhost:5173）
+npm run dev
+
+# 构建 + 运行前后端测试（node:test，使用独立临时数据目录，不会碰真实数据）
 npm run build
-npm start        # http://127.0.0.1:3001
+npm test
 ```
 
-环境变量：`PORT`（默认 3001）、`HOST`（默认 127.0.0.1）、`IC_DATA_DIR` / `IC_DB_PATH`（自定义数据库位置）；一键启动脚本额外支持 `NO_OPEN=1` 阻止自动打开浏览器。
+## 原有功能
 
-首次启动时若数据库为空，会自动创建两个存储集并导入 44 个初始仓位。需要恢复初始数据时，停止服务后删除 `server/data/` 下的 `inventory.db*` 再启动即可。旧版单仓库结构的数据库会自动迁移为多存储集结构，并保留原有仓位。
+- **可缩放画布**：滚轮 / 触控板缩放（以指针为锚点）、拖拽平移、`+` / `-` / `0` / `1` 快捷键与浮动缩放条；固定字号四级信息密度随缩放自动切换。
+- **状态颜色与筛选**：在库（绿）、低库存（琥珀）、缺货（红）、预留（蓝）、空位（灰虚线）；概览面板可按状态筛选并淡化其它格子。
+- **搜索**：模糊模式（多字段、子序列缩写、`Ω/ohm`、`µF/uF` 单位别名）与正则模式；支持当前集 / 所有集，方向键预览定位，回车打开详情。
+- **多存储集**：新建、重命名、删除空存储集、上下调序、顶栏快速切换；每个存储集 100 个仓位。
+- **操作回撤**：入库、编辑、清空、迁移、存储集增删改与调序均可逐步撤销 / 重做，按用户持久化保存。
+- **仓位管理**：点击空位快速入库；点击已占用仓位查看详情，编辑、迁移到任意空仓位、清空（Toast 可撤销）、数量为 0 自动标记缺货。
+- **结构化表单**：电阻按「数值 + Ω/kΩ/MΩ」、电容按「数值 + pF/nF/µF」录入，名称自动带单位；封装、耐压、误差统一下拉浮层并自动收集自定义候选项。
+- **元器件类型管理**：内置 9 类，支持新增、删除与 17 种预设图标更换；类型变动即时同步到画布、搜索、统计与表单。
+- **概览与导出**：占用率、状态筛选、分类构成、最近操作（显示操作人）、快捷提示；导出当前存储集 CSV（UTF-8 带 BOM）。
+- **初始数据**：`合并表.xlsx` 的 44 个仓位导入「贴片元件主库」，并附带一个空「扩展存储集」（归属初始管理员）。
+- **所有表单下拉**统一为触发器 + Portal 浮层菜单，不会被弹窗或滚动容器裁切。
 
 ## 快捷键
 
@@ -139,56 +222,44 @@ npm start        # http://127.0.0.1:3001
 
 ```text
 the-ic/
-├─ docs/images/            # README 展示截图
+├─ .github/workflows/      # CI（构建 + npm test）与 Docker 发布（GHCR）
+├─ deploy/nginx.conf.example
+├─ Dockerfile / docker-compose.yml / .dockerignore / .env.example
+├─ docs/images/            # README 展示截图（主界面、登录、管理面板）
 ├─ src/                    # React 前端
-│  ├─ App.tsx              # 应用状态、存储集/搜索/仓位操作编排
-│  ├─ components/          # GridCanvas、Cell、SearchBox、Inspector、SlotForm、
-│  │                       # Dropdown、ComboBox、CategoryManagerModal、QuickAddModal、
-│  │                       # SetSwitcher、SetDialog、Toast
+│  ├─ App.tsx              # 认证流程、库存状态、存储集/搜索/仓位操作编排
+│  ├─ components/          # LoginScreen、UserMenu、AdminPanelModal、ChangePasswordModal、
+│  │                       # GridCanvas、Cell、SearchBox、Inspector、SlotForm、Dropdown、
+│  │                       # ComboBox、CategoryManagerModal、QuickAddModal 等
 │  ├─ data/meta.ts         # 内置类型、图标预设、状态、参数建议
-│  ├─ lib/                 # search.ts（模糊/正则）、canvas.ts（LOD）、format.ts
-│  ├─ api.ts / types.ts
-│  └─ styles.css
-├─ server/                 # Express + SQLite 后端
-│  ├─ index.mjs            # REST API、CSV 导出、静态托管
-│  ├─ db.mjs               # 表结构、旧库迁移、种子数据、校验与 CRUD
-│  ├─ seed-data.mjs        # 来自 合并表.xlsx 的 44 条初始仓位
-│  └─ data/                # 运行时 SQLite 数据（已 gitignore）
+│  ├─ lib/                 # search.ts、canvas.ts、format.ts
+│  └─ api.ts / types.ts / styles.css
+├─ server/
+│  ├─ index.mjs            # REST API、静态托管、安全头、鉴权中间件、优雅退出
+│  ├─ db.mjs               # SQLite 表结构/迁移、按用户隔离的 CRUD、撤销重做、种子数据
+│  ├─ auth.mjs             # scrypt 密码、会话 Cookie、登录限流、初始管理员、管理员接口
+│  ├─ backups.mjs          # SQLite 备份创建/清理/下载校验、定时备份
+│  ├─ seed-data.mjs        # 44 条初始仓位
+│  └─ data/                # 本机运行时数据（已 gitignore）
+├─ tests/api.test.mjs      # node:test 后端接口与多用户隔离测试
 ├─ public/favicon.svg
-├─ scripts/launch.mjs      # 一键启动逻辑（安装依赖、构建、启动、打开浏览器）
-├─ start.bat / start.sh    # 一键启动入口
-├─ 合并表.xlsx              # 原始数据表（只读来源）
-├─ 工作记录/                # 按单次工作拆分的工作记录
+├─ scripts/launch.mjs      # 本机一键启动（start.bat / start.sh）
+├─ 合并表.xlsx / 工作记录/
 └─ README.md
 ```
 
-> `server` 分支在此基础上额外包含 `server/auth.mjs`、`Dockerfile`、`docker-compose.yml`、`.github/workflows/` 等部署与多用户文件。
-
 ## 数据说明
 
-- 原始表格的 `封装` 列中 `201/402/603/805` 按贴片封装惯例规范为 `0201/0402/0603/0805`。
-- 电阻阻值统一格式化为 `Ω / kΩ / MΩ`，电容容值按 pF 换算为 `pF / nF / µF`。
-- 原表没有数量列，导入时数量统一记为 `1`，可在页面编辑修正。
-- `标签` 工作表是封装-耐压-误差的标签预设参考，未作为独立仓位导入。
-- 启动时会自动规范历史数据中的手工单位与参数写法（如 `47r → 47Ω`、`1.5uf → 1.5µF`、`50v → 50V`、`10% → ±10%`），并回填封装 / 耐压 / 误差的自定义下拉选项（`field_options` 表）。
-- 元器件类型持久化在 `categories` 表中，首次启动自动写入内置类型；自定义类型使用 `custom_…` 标识，与仓位中的 `category` 字段关联。
+- 原始表格的 `封装` 列中 `201/402/603/805` 规范为 `0201/0402/0603/0805`；阻值统一格式化为 `Ω / kΩ / MΩ`，容值换算为 `pF / nF / µF`；原表无数量列，导入数量统一记为 `1`。
+- 启动时自动规范历史仓位中的手工单位/参数写法（`47r → 47Ω`、`1.5uf → 1.5µF`、`50v → 50V`、`10% → ±10%`）并回填下拉选项。
+- 旧版单用户数据库（含更早期无 `set_id` 的数据库）在 `server` 分支首次启动时自动迁移，历史数据归属初始管理员；全新数据库由初始管理员获得 44 条种子仓位与默认两个存储集。
 
-## API 摘要（本地版 `main`）
+## 本地版 vs 服务器版
 
-| 方法 | 路径 | 说明 |
+| | `main`（本地版） | `server`（本分支，服务器版） |
 | --- | --- | --- |
-| GET | `/api/bootstrap` | 一次性返回全部存储集、各自 100 个仓位、`categories`、`fieldOptions` 与 `history` |
-| GET / POST | `/api/categories` | 类型列表 / 新增类型 `{ label, icon }` |
-| PATCH / DELETE | `/api/categories/:key` | 修改类型名称或图标 / 删除未使用的类型 |
-| GET / POST | `/api/sets` | 存储集列表（含占用数）/ 新建存储集 `{ name, note }` |
-| PATCH / DELETE | `/api/sets/:setId` | 重命名或修改备注 / 删除空存储集 |
-| POST | `/api/sets/:setId/move` | 调换顺序 `{ direction: "up" \| "down" }` |
-| POST | `/api/undo` / `/api/redo` | 撤销 / 重做最近一步操作 |
-| GET | `/api/sets/:setId/slots` | 某存储集的 100 个仓位 |
-| POST / PUT / DELETE | `/api/sets/:setId/slots/:position` | 入库 / 更新 / 清空仓位 |
-| POST | `/api/sets/:setId/slots/:position/move` | 迁移仓位到指定空位 `{ to }` |
-| GET | `/api/sets/:setId/activity?limit=6` | 当前存储集操作记录 |
-| GET | `/api/sets/:setId/export.csv` | 导出当前存储集 CSV |
-| GET | `/api/health` | 健康检查 |
-
-> 所有写入类接口都会在响应中附带最新 `history`；操作历史持久化在 SQLite 的 `operations` 表中，重启服务后仍可继续撤销 / 重做。`server` 分支额外提供 `/api/auth/*` 与 `/api/admin/*` 接口。
+| 访问控制 | 本机直接访问，无登录 | 密码登录 + HttpOnly 会话 Cookie |
+| 数据 | 单用户，`server/data/inventory.db` | 多用户按 `user_id` 隔离 |
+| 管理 | 无 | 管理面板：用户 / 概览 / 日志 / 备份 |
+| 部署 | `start.bat` / `start.sh` / `npm start` | Docker Compose + `/data` 持久化卷 + GHCR 镜像 |
+| 自动化 | 无 | GitHub Actions：CI + GHCR 镜像发布 |
