@@ -12,7 +12,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { Slot, StatusFilter } from '../types';
+import type { CategoryDef, Slot, StatusFilter } from '../types';
 import { STATUS_META, STATUS_ORDER } from '../data/meta';
 import {
   BASE_CELL,
@@ -48,6 +48,7 @@ export interface CanvasHandle {
 
 interface GridCanvasProps {
   slots: Slot[];
+  categories: CategoryDef[];
   selectedPos: number | null;
   previewPos: number | null;
   statusFilter: StatusFilter;
@@ -112,6 +113,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
   function GridCanvas(
     {
       slots,
+      categories,
       selectedPos,
       previewPos,
       statusFilter,
@@ -522,6 +524,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
             <Cell
               key={slot.position}
               slot={slot}
+              categories={categories}
               lod={lod}
               tiny={tiny}
               selected={slot.position === selectedPos}

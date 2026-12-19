@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import type { FieldOptions, Slot, SlotPayload } from '../types';
+import type { CategoryDef, FieldOptions, Slot, SlotPayload } from '../types';
 import { pad2, positionToCoord } from '../lib/format';
 import { CloseIcon } from './Icons';
+import { Dropdown } from './Dropdown';
 import { SlotForm } from './SlotForm';
 
 interface QuickAddModalProps {
   slots: Slot[];
+  categories: CategoryDef[];
   fieldOptions: FieldOptions;
   currentSetName: string;
   initialPosition: number | null;
@@ -14,11 +16,13 @@ interface QuickAddModalProps {
   error: string | null;
   onSubmit: (position: number, payload: SlotPayload) => void;
   onClearError: () => void;
+  onManageCategories: () => void;
   onClose: () => void;
 }
 
 export function QuickAddModal({
   slots,
+  categories,
   fieldOptions,
   currentSetName,
   initialPosition,
@@ -26,6 +30,7 @@ export function QuickAddModal({
   error,
   onSubmit,
   onClearError,
+  onManageCategories,
   onClose,
 }: QuickAddModalProps) {
   const empties = useMemo(
@@ -123,24 +128,22 @@ export function QuickAddModal({
               <label className="quick-pos-label" htmlFor="quick-add-position">
                 入库仓位
               </label>
-              <span className="select-wrap quick-pos-select">
-                <select
+              <div className="quick-pos-select">
+                <Dropdown
                   id="quick-add-position"
-                  className="select"
-                  value={position}
-                  disabled={submitting}
-                  onChange={(event) => choosePosition(Number(event.target.value))}
-                >
-                  {empties.map((slot) => {
+                  value={String(position)}
+                  options={empties.map((slot) => {
                     const slotCoord = positionToCoord(slot.position);
-                    return (
-                      <option key={slot.position} value={slot.position}>
-                        #{pad2(slot.position)} · 第 {slotCoord.row} 行 / 第 {slotCoord.col} 列
-                      </option>
-                    );
+                    return {
+                      value: String(slot.position),
+                      label: `#${pad2(slot.position)} · 第 ${slotCoord.row} 行 / 第 ${slotCoord.col} 列`,
+                    };
                   })}
-                </select>
-              </span>
+                  ariaLabel="入库仓位"
+                  disabled={submitting}
+                  onChange={(value) => choosePosition(Number(value))}
+                />
+              </div>
               <button
                 type="button"
                 className="btn btn-sm quick-pos-next"
@@ -158,6 +161,7 @@ export function QuickAddModal({
             </div>
 
             <SlotForm
+              categories={categories}
               fieldOptions={fieldOptions}
               submitLabel="确认入库"
               submitting={submitting}
@@ -165,6 +169,7 @@ export function QuickAddModal({
               autoFocusName
               onSubmit={(payload) => onSubmit(position, payload)}
               onCancel={onClose}
+              onManageCategories={onManageCategories}
             />
           </>
         )}

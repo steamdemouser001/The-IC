@@ -1,10 +1,11 @@
-import type { Lod, Slot } from '../types';
-import { CATEGORY_META, STATUS_META } from '../data/meta';
+import type { CategoryDef, Lod, Slot } from '../types';
+import { STATUS_META, getCategoryMeta } from '../data/meta';
 import { describeSlot, formatQty, formatSpecLine, pad2 } from '../lib/format';
 import { CategoryIcon, PlusIcon } from './Icons';
 
 interface CellProps {
   slot: Slot;
+  categories: CategoryDef[];
   lod: Lod;
   tiny: boolean;
   selected: boolean;
@@ -16,6 +17,7 @@ interface CellProps {
 
 export function Cell({
   slot,
+  categories,
   lod,
   tiny,
   selected,
@@ -37,7 +39,7 @@ export function Cell({
     'data-preview': preview ? 'true' : undefined,
     'data-dimmed': dimmed ? 'true' : undefined,
     'data-tiny': tiny ? 'true' : undefined,
-    'aria-label': describeSlot(slot),
+    'aria-label': describeSlot(slot, categories),
     'aria-pressed': selected,
     onClick: () => onSelect(slot),
     onDoubleClick: () => onDoubleClick(slot),
@@ -58,7 +60,8 @@ export function Cell({
   }
 
   const category = slot.category ?? 'other';
-  const categoryMeta = CATEGORY_META[category];
+  const categoryMeta = getCategoryMeta(categories, category);
+  const categoryIcon = categoryMeta.icon;
   const statusMeta = STATUS_META[slot.status];
   const spec = formatSpecLine(slot);
   const secondary =
@@ -71,7 +74,7 @@ export function Cell({
     return (
       <button {...commonProps}>
         <span className="cell-index">{pad2(position)}</span>
-        <CategoryIcon category={category} size={22} className="cell-icon-main" />
+        <CategoryIcon icon={categoryIcon} size={22} className="cell-icon-main" />
         <span className="cell-status-dot" />
         <span className="cell-qty-mini">×{formatQty(slot.quantity)}</span>
       </button>
@@ -83,7 +86,7 @@ export function Cell({
       <button {...commonProps}>
         <span className="cell-head">
           <span className="cell-index">{pad2(position)}</span>
-          <CategoryIcon category={category} size={12} className="cell-head-icon" />
+          <CategoryIcon icon={categoryIcon} size={12} className="cell-head-icon" />
           <span className="cell-status-dot" />
         </span>
         <span className="cell-name">{slot.name}</span>
@@ -101,7 +104,7 @@ export function Cell({
       <span className="cell-head">
         <span className="cell-index">{pad2(position)}</span>
         <span className="cell-cat">
-          <CategoryIcon category={category} size={12} />
+          <CategoryIcon icon={categoryIcon} size={12} />
           {categoryMeta.short}
         </span>
         <span className="cell-status-dot" />

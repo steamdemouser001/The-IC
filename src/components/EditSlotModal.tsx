@@ -1,33 +1,37 @@
 import { useEffect, useRef } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
-import type { FieldOptions, Slot, SlotPayload } from '../types';
-import { CATEGORY_META } from '../data/meta';
+import type { CategoryDef, FieldOptions, Slot, SlotPayload } from '../types';
+import { getCategoryMeta } from '../data/meta';
 import { pad2, positionToCoord, slotToPayload } from '../lib/format';
 import { CloseIcon } from './Icons';
 import { SlotForm } from './SlotForm';
 
 interface EditSlotModalProps {
   slot: Slot;
+  categories: CategoryDef[];
   fieldOptions: FieldOptions;
   currentSetName: string;
   submitting: boolean;
   error: string | null;
   onSubmit: (payload: SlotPayload) => void;
+  onManageCategories: () => void;
   onClose: () => void;
 }
 
 export function EditSlotModal({
   slot,
+  categories,
   fieldOptions,
   currentSetName,
   submitting,
   error,
   onSubmit,
+  onManageCategories,
   onClose,
 }: EditSlotModalProps) {
   const openedAtRef = useRef(Date.now());
   const coord = positionToCoord(slot.position);
-  const categoryMeta = slot.category ? CATEGORY_META[slot.category] : CATEGORY_META.other;
+  const categoryMeta = getCategoryMeta(categories, slot.category);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -85,6 +89,7 @@ export function EditSlotModal({
 
         <SlotForm
           initial={slotToPayload(slot)}
+          categories={categories}
           fieldOptions={fieldOptions}
           submitLabel="保存修改"
           submitting={submitting}
@@ -92,6 +97,7 @@ export function EditSlotModal({
           autoFocusName
           onSubmit={onSubmit}
           onCancel={onClose}
+          onManageCategories={onManageCategories}
         />
       </div>
     </div>

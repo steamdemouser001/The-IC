@@ -10,12 +10,13 @@ import type {
   ReactNode,
 } from 'react';
 import type {
+  CategoryDef,
   SearchCommitTarget,
   SearchTarget,
   Slot,
   StorageSet,
 } from '../types';
-import { STATUS_META } from '../data/meta';
+import { STATUS_META, getCategoryMeta } from '../data/meta';
 import { formatQty, pad2, positionToCoord } from '../lib/format';
 import {
   getHighlightRanges,
@@ -32,6 +33,7 @@ interface SearchBoxProps {
   currentSetId: number | null;
   currentSetName: string;
   slotsBySet: Record<number, Slot[]>;
+  categories: CategoryDef[];
   suspended: boolean;
   onPreview: (target: SearchTarget | null) => void;
   onCommit: (target: SearchCommitTarget) => void;
@@ -70,6 +72,7 @@ export function SearchBox({
   currentSetId,
   currentSetName,
   slotsBySet,
+  categories,
   suspended,
   onPreview,
   onCommit,
@@ -104,8 +107,8 @@ export function SearchBox({
   }, [scope, currentSetId, currentSetName, sets, slotsBySet]);
 
   const { results, error } = useMemo(
-    () => runSearch(entries, query, mode),
-    [entries, query, mode],
+    () => runSearch(entries, query, mode, categories),
+    [entries, query, mode, categories],
   );
 
   const trimmed = query.trim();
@@ -487,7 +490,14 @@ export function SearchBox({
                       {pad2(slot.position)}
                     </span>
                     <span className="search-cat">
-                      <CategoryIcon category={slot.category} size={15} />
+                      <CategoryIcon
+                        icon={
+                          slot.category
+                            ? getCategoryMeta(categories, slot.category).icon
+                            : 'other'
+                        }
+                        size={15}
+                      />
                     </span>
                     <span className="search-main">
                       <span className="search-title">

@@ -3,6 +3,7 @@ import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import type { Slot } from '../types';
 import { pad2, positionToCoord } from '../lib/format';
 import { CloseIcon } from './Icons';
+import { Dropdown } from './Dropdown';
 
 interface MoveSlotModalProps {
   slots: Slot[];
@@ -48,6 +49,7 @@ export function MoveSlotModal({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape' && !submitting) {
         event.preventDefault();
         onClose();
@@ -138,25 +140,22 @@ export function MoveSlotModal({
                   →
                 </span>
                 <span className="move-summary-label">目标仓位</span>
-                <span className="select-wrap quick-pos-select">
-                  <select
+                <div className="quick-pos-select">
+                  <Dropdown
                     id="move-slot-target"
-                    className="select"
-                    aria-label="目标仓位"
-                    value={position}
-                    disabled={submitting}
-                    onChange={(event) => choosePosition(Number(event.target.value))}
-                  >
-                    {orderedEmpties.map((slot) => {
+                    value={String(position)}
+                    options={orderedEmpties.map((slot) => {
                       const slotCoord = positionToCoord(slot.position);
-                      return (
-                        <option key={slot.position} value={slot.position}>
-                          #{pad2(slot.position)} · 第 {slotCoord.row} 行 / 第 {slotCoord.col} 列
-                        </option>
-                      );
+                      return {
+                        value: String(slot.position),
+                        label: `#${pad2(slot.position)} · 第 ${slotCoord.row} 行 / 第 ${slotCoord.col} 列`,
+                      };
                     })}
-                  </select>
-                </span>
+                    ariaLabel="目标仓位"
+                    disabled={submitting}
+                    onChange={(value) => choosePosition(Number(value))}
+                  />
+                </div>
                 <button
                   type="button"
                   className="btn btn-sm quick-pos-next"

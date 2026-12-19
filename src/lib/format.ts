@@ -1,5 +1,11 @@
-import type { Category, InventoryStats, Slot, SlotPayload, StorageSet } from '../types';
-import { CATEGORY_ORDER, CATEGORY_META, STATUS_META } from '../data/meta';
+import type {
+  CategoryDef,
+  InventoryStats,
+  Slot,
+  SlotPayload,
+  StorageSet,
+} from '../types';
+import { STATUS_META, getCategoryMeta } from '../data/meta';
 
 export const pad2 = (value: number): string => String(value).padStart(2, '0');
 
@@ -94,12 +100,14 @@ export function parseTagsInput(input: string): string[] {
   return tags;
 }
 
-export function describeSlot(slot: Slot): string {
+export function describeSlot(slot: Slot, categories: CategoryDef[]): string {
   const coord = positionToCoord(slot.position);
   if (!slot.occupied) {
     return `仓位 ${pad2(slot.position)}，第 ${coord.row} 行第 ${coord.col} 列，空位，点击加入元器件`;
   }
-  const category = slot.category ? CATEGORY_META[slot.category].label : '元器件';
+  const category = slot.category
+    ? getCategoryMeta(categories, slot.category).label
+    : '元器件';
   const spec = formatSpecLine(slot);
   return [
     `仓位 ${pad2(slot.position)}`,
@@ -113,7 +121,7 @@ export function describeSlot(slot: Slot): string {
     .join('，');
 }
 
-export function computeStats(slots: Slot[]): InventoryStats {
+export function computeStats(slots: Slot[], categories: CategoryDef[]): InventoryStats {
   const byStatus: InventoryStats['byStatus'] = {
     ok: 0,
     low: 0,
@@ -121,16 +129,15 @@ export function computeStats(slots: Slot[]): InventoryStats {
     reserved: 0,
     empty: 0,
   };
-  const byCategory = Object.fromEntries(
-    CATEGORY_ORDER.map((category) => [category, 0]),
-  ) as Record<Category, number>;
+  const byCategory: Record<string, number> = {};
+  for (const category of categories) byCategory[category.key] = 0;
 
   let occupied = 0;
   for (const slot of slots) {
     byStatus[slot.status] += 1;
     if (slot.occupied) {
       occupied += 1;
-      if (slot.category) byCategory[slot.category] += 1;
+      if (slot.category) byCategory[slot.category] = (byCategory[slot.category] ?? 0) + 1;
     }
   }
   return {

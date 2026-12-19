@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type {
   ActivityItem,
+  CategoryDef,
   HistoryState,
   InventoryStats,
   Slot,
@@ -8,10 +9,9 @@ import type {
   StorageSet,
 } from '../types';
 import {
-  CATEGORY_META,
-  CATEGORY_ORDER,
   STATUS_META,
   STATUS_ORDER,
+  getCategoryMeta,
 } from '../data/meta';
 import {
   formatActivityTime,
@@ -29,6 +29,7 @@ import {
   PlusIcon,
   RedoIcon,
   SetsIcon,
+  SlidersIcon,
   TrashIcon,
   UndoIcon,
 } from './Icons';
@@ -37,6 +38,7 @@ interface InspectorProps {
   open: boolean;
   currentSet: StorageSet;
   selectedSlot: Slot | null;
+  categories: CategoryDef[];
   submitting: boolean;
   activity: ActivityItem[];
   history: HistoryState;
@@ -50,6 +52,7 @@ interface InspectorProps {
   onDelete: () => void;
   onMove: () => void;
   onQuickAdd: (position: number) => void;
+  onManageCategories: () => void;
   onDeselect: () => void;
   onClosePanel: () => void;
 }
@@ -58,6 +61,7 @@ export function Inspector({
   open,
   currentSet,
   selectedSlot,
+  categories,
   submitting,
   activity,
   history,
@@ -71,6 +75,7 @@ export function Inspector({
   onDelete,
   onMove,
   onQuickAdd,
+  onManageCategories,
   onDeselect,
   onClosePanel,
 }: InspectorProps) {
@@ -124,7 +129,7 @@ export function Inspector({
         selectedSlot.occupied ? (
           <>
             <div className="inspector-body">
-              <SlotDetail slot={selectedSlot} />
+              <SlotDetail slot={selectedSlot} categories={categories} />
             </div>
             <div className="inspector-footer">
               {confirmDelete ? (
@@ -275,19 +280,30 @@ export function Inspector({
           <section className="ov-section">
             <div className="section-title">
               <span>分类构成</span>
-              <span className="section-note">{stats.occupied} 件在库</span>
+              <span className="cat-summary-tools">
+                <span className="section-note">{stats.occupied} 件在库</span>
+                <button
+                  type="button"
+                  className="section-action"
+                  onClick={onManageCategories}
+                  title="新增、删除类型或更换图标"
+                >
+                  <SlidersIcon size={12} />
+                  管理类型
+                </button>
+              </span>
             </div>
             {stats.occupied > 0 ? (
               <div className="cat-summary">
-                {CATEGORY_ORDER.filter((category) => stats.byCategory[category] > 0).map(
-                  (category) => (
-                    <div className="cat-summary-item" key={category}>
-                      <CategoryIcon category={category} size={14} />
-                      <span className="cat-summary-label">{CATEGORY_META[category].label}</span>
-                      <b>{stats.byCategory[category]}</b>
+                {categories
+                  .filter((category) => (stats.byCategory[category.key] ?? 0) > 0)
+                  .map((category) => (
+                    <div className="cat-summary-item" key={category.key}>
+                      <CategoryIcon icon={category.icon} size={14} />
+                      <span className="cat-summary-label">{category.label}</span>
+                      <b>{stats.byCategory[category.key]}</b>
                     </div>
-                  ),
-                )}
+                  ))}
               </div>
             ) : (
               <p className="ov-muted">这个存储集还是空的，点击任意虚线格或「快速入库」开始存放元器件。</p>
@@ -409,9 +425,9 @@ export function Inspector({
   );
 }
 
-function SlotDetail({ slot }: { slot: Slot }) {
+function SlotDetail({ slot, categories }: { slot: Slot; categories: CategoryDef[] }) {
   const { row, col } = positionToCoord(slot.position);
-  const categoryMeta = slot.category ? CATEGORY_META[slot.category] : CATEGORY_META.other;
+  const categoryMeta = getCategoryMeta(categories, slot.category);
   const statusMeta = STATUS_META[slot.status];
 
   return (
@@ -420,7 +436,7 @@ function SlotDetail({ slot }: { slot: Slot }) {
         <span className="slot-pos-badge">#{pad2(slot.position)}</span>
         <div className="slot-heading-main">
           <span className="slot-cat-line">
-            <CategoryIcon category={slot.category} size={14} />
+            <CategoryIcon icon={categoryMeta.icon} size={14} />
             {categoryMeta.label}
             <span className="slot-coord">
               · 第 {row} 行 / 第 {col} 列

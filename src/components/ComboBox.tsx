@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { CheckIcon } from './Icons';
+import { FloatingMenu } from './FloatingMenu';
 
 interface ComboBoxProps {
   id: string;
@@ -26,10 +28,12 @@ export function ComboBox({
   const [typed, setTyped] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
 
   const keyword = value.trim().toLowerCase();
+  const selectedValue = value.trim();
   const filtered =
     typed && keyword
       ? options.filter((option) => option.toLowerCase().includes(keyword))
@@ -38,11 +42,11 @@ export function ComboBox({
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        setOpen(false);
-        setTyped(false);
-        setActiveIndex(-1);
-      }
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+      setTyped(false);
+      setActiveIndex(-1);
     };
     document.addEventListener('mousedown', handlePointerDown);
     return () => document.removeEventListener('mousedown', handlePointerDown);
@@ -70,13 +74,19 @@ export function ComboBox({
     setActiveIndex(-1);
   };
 
+  const closeMenu = () => {
+    setOpen(false);
+    setTyped(false);
+    setActiveIndex(-1);
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (!open) {
         setOpen(true);
         setTyped(false);
-        setActiveIndex(-1);
+        setActiveIndex(0);
         return;
       }
       setActiveIndex((index) =>
@@ -96,9 +106,7 @@ export function ComboBox({
     } else if (event.key === 'Escape') {
       if (open) {
         event.preventDefault();
-        setOpen(false);
-        setTyped(false);
-        setActiveIndex(-1);
+        closeMenu();
       }
     }
   };
@@ -117,10 +125,12 @@ export function ComboBox({
           autoComplete="off"
           role="combobox"
           aria-expanded={open}
-          aria-controls={listId}
+          aria-controls={open ? listId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={
-            open && activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined
+            open && activeIndex >= 0 && filtered[activeIndex]
+              ? `${listId}-${activeIndex}`
+              : undefined
           }
           disabled={disabled}
           onFocus={openMenu}
@@ -139,44 +149,46 @@ export function ComboBox({
           disabled={disabled}
           aria-label="展开候选项"
           onClick={() => {
-            if (open) {
-              setOpen(false);
-              setTyped(false);
-              setActiveIndex(-1);
-            } else {
+            if (open) closeMenu();
+            else {
               openMenu();
               inputRef.current?.focus();
             }
           }}
         />
       </div>
-      {open && (
-        <ul className="combo-menu" id={listId} role="listbox">
+      <FloatingMenu open={open} anchorRef={rootRef} menuRef={menuRef}>
+        <ul className="dropdown-list" id={listId} role="listbox">
           {filtered.length === 0 ? (
-            <li className="combo-empty">无匹配选项，保存后会加入下拉</li>
+            <li className="dropdown-empty">无匹配选项，保存后会加入下拉</li>
           ) : (
-            filtered.map((option, index) => (
-              <li key={option}>
-                <button
-                  type="button"
-                  id={`${listId}-${index}`}
-                  role="option"
-                  aria-selected={option === value.trim()}
-                  className={`combo-option${index === activeIndex ? ' is-active' : ''}${
-                    option === value.trim() ? ' is-selected' : ''
-                  }`}
-                  tabIndex={-1}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onMouseEnter={() => setActiveIndex(index)}
-                  onClick={() => choose(option)}
-                >
-                  {option}
-                </button>
-              </li>
-            ))
+            filtered.map((option, index) => {
+              const active = index === activeIndex;
+              const isSelected = option === selectedValue;
+              return (
+                <li key={option}>
+                  <button
+                    type="button"
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`dropdown-option${active ? ' is-active' : ''}${
+                      isSelected ? ' is-selected' : ''
+                    }`}
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => choose(option)}
+                  >
+                    <span>{option}</span>
+                    {isSelected && <CheckIcon size={13} />}
+                  </button>
+                </li>
+              );
+            })
           )}
         </ul>
-      )}
+      </FloatingMenu>
     </div>
   );
 }

@@ -1,27 +1,36 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Category, FieldOptions, SlotPayload, SlotStatus } from '../types';
+import type {
+  Category,
+  CategoryDef,
+  FieldOptions,
+  SlotPayload,
+  SlotStatus,
+} from '../types';
 import {
-  CATEGORY_META,
-  CATEGORY_ORDER,
   EDITABLE_STATUSES,
   PACKAGE_SUGGESTIONS,
   STATUS_META,
   TOLERANCE_OPTIONS,
   VOLTAGE_OPTIONS,
+  getCategoryMeta,
+  sortCategories,
 } from '../data/meta';
 import { parseTagsInput } from '../lib/format';
-import { CategoryIcon } from './Icons';
+import { CategoryIcon, SlidersIcon } from './Icons';
 import { ComboBox } from './ComboBox';
+import { Dropdown } from './Dropdown';
 
 interface SlotFormProps {
   initial?: SlotPayload | null;
+  categories: CategoryDef[];
   fieldOptions?: FieldOptions;
   submitLabel: string;
   submitting: boolean;
   error: string | null;
   onSubmit: (payload: SlotPayload) => void;
   onCancel: () => void;
+  onManageCategories: () => void;
   autoFocusName?: boolean;
 }
 
@@ -53,10 +62,10 @@ const NUMERIC_PATTERN = /^\d+(?:\.\d+)?$/;
 
 /** 把“10kΩ / 4.7µF”这类名称解析为数值与单位，便于再次编辑。 */
 function parseValuedName(
-  category: Category,
+  meta: CategoryDef,
   rawName: string,
 ): { value: string; unit: string } | null {
-  const units = CATEGORY_META[category].valueUnits;
+  const units = meta.valueUnits;
   if (!units) return null;
   const name = rawName.trim();
   if (!name) return null;
@@ -103,13 +112,22 @@ function normalizeNumericInput(value: string): string {
   return value.trim().replace(/^0+(?=\d)/, '');
 }
 
-function initialState(initial?: SlotPayload | null): FormState {
+function initialState(
+  categories: CategoryDef[],
+  initial?: SlotPayload | null,
+): FormState {
+  const fallback =
+    categories.find((category) => category.key === 'resistor') ??
+    categories.find((category) => category.key === 'other') ??
+    categories[0];
   if (!initial) {
+    const initialKey = fallback?.key ?? 'other';
+    const initialMeta = getCategoryMeta(categories, initialKey);
     return {
-      category: 'resistor',
+      category: initialKey,
       name: '',
       nameValue: '',
-      nameUnit: CATEGORY_META.resistor.valueUnits?.[0] ?? '',
+      nameUnit: initialMeta.valueUnits?.[0] ?? '',
       value: '',
       package: '',
       voltage: '',
@@ -120,12 +138,13 @@ function initialState(initial?: SlotPayload | null): FormState {
       tags: '',
     };
   }
-  const parsed = parseValuedName(initial.category, initial.name);
+  const initialMeta = getCategoryMeta(categories, initial.category);
+  const parsed = parseValuedName(initialMeta, initial.name);
   return {
     category: initial.category,
     name: initial.name,
     nameValue: parsed?.value ?? '',
-    nameUnit: parsed?.unit ?? CATEGORY_META[initial.category].valueUnits?.[0] ?? '',
+    nameUnit: parsed?.unit ?? initialMeta.valueUnits?.[0] ?? '',
     value: initial.value,
     package: initial.package,
     voltage: initial.voltage,
@@ -139,20 +158,30 @@ function initialState(initial?: SlotPayload | null): FormState {
 
 export function SlotForm({
   initial,
+  categories,
   fieldOptions = EMPTY_FIELD_OPTIONS,
   submitLabel,
   submitting,
   error,
   onSubmit,
   onCancel,
+  onManageCategories,
   autoFocusName = false,
 }: SlotFormProps) {
-  const [form, setForm] = useState<FormState>(() => initialState(initial));
+  const [form, setForm] = useState<FormState>(() => initialState(categories, initial));
   const [localError, setLocalError] = useState<string | null>(null);
   const uid = useId();
   const nameRef = useRef<HTMLInputElement | null>(null);
   const quantityRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 若当前选中的类型被删除，自动回退到兜底类型
+  const categoryExists = categories.some((category) => category.key === form.category);
+  const activeCategory = categoryExists
+    ? form.category
+    : categories.find((category) => category.key === 'other')?.key ??
+      categories[0]?.key ??
+      'other';
 
   const displayError = localError ?? error;
 
@@ -167,7 +196,18 @@ export function SlotForm({
     setLocalError(null);
   }
 
-  const categoryMeta = CATEGORY_META[form.category];
+  const selectedCategory = activeCategory === form.category ? form.category : activeCategory;
+  const categoryMeta = getCategoryMeta(categories, selectedCategory);
+
+  useEffect(() => {
+    if (categoryExists) return;
+    setForm((previous) => ({
+      ...previous,
+      category: activeCategory,
+      nameUnit: getCategoryMeta(categories, activeCategory).valueUnits?.[0] ?? '',
+    }));
+  }, [categoryExists, activeCategory, categories]);
+  const orderedCategories = sortCategories(categories);
   const valueUnits = categoryMeta.valueUnits;
   const isValued = Boolean(valueUnits && valueUnits.length > 0);
   const quantityValue = form.quantity.trim();
@@ -176,10 +216,10 @@ export function SlotForm({
   const namePreview = `${previewValue || '数值'}${form.nameUnit}`;
 
   const handleCategoryChange = (next: Category) => {
-    if (next === form.category) return;
+    if (next === selectedCategory) return;
     setForm((previous) => {
-      const previousMeta = CATEGORY_META[previous.category];
-      const nextMeta = CATEGORY_META[next];
+      const previousMeta = getCategoryMeta(categories, previous.category);
+      const nextMeta = getCategoryMeta(categories, next);
       let name = previous.name;
       let nameValue = previous.nameValue;
       let nameUnit = previous.nameUnit;
@@ -192,7 +232,7 @@ export function SlotForm({
         if (previousMeta.valueUnits) {
           nameUnit = nextMeta.valueUnits[0];
         } else {
-          const parsed = parseValuedName(next, previous.name);
+          const parsed = parseValuedName(nextMeta, previous.name);
           if (parsed) {
             nameValue = parsed.value;
             nameUnit = parsed.unit;
@@ -271,7 +311,7 @@ export function SlotForm({
 
     setLocalError(null);
     onSubmit({
-      category: form.category,
+      category: selectedCategory,
       name,
       value: form.value.trim(),
       package: form.package.trim(),
@@ -298,19 +338,29 @@ export function SlotForm({
             元器件类别
           </span>
           <div className="cat-picker">
-            {CATEGORY_ORDER.map((category) => (
+            {orderedCategories.map((category) => (
               <button
-                key={category}
+                key={category.key}
                 type="button"
-                className={`cat-option${form.category === category ? ' is-active' : ''}`}
-                aria-pressed={form.category === category}
+                className={`cat-option${selectedCategory === category.key ? ' is-active' : ''}`}
+                aria-pressed={selectedCategory === category.key}
                 disabled={submitting}
-                onClick={() => handleCategoryChange(category)}
+                onClick={() => handleCategoryChange(category.key)}
               >
-                <CategoryIcon category={category} size={15} />
-                <span>{CATEGORY_META[category].label}</span>
+                <CategoryIcon icon={category.icon} size={15} />
+                <span>{category.label}</span>
               </button>
             ))}
+            <button
+              type="button"
+              className="cat-option cat-option-manage"
+              disabled={submitting}
+              title="新增、删除类型或更换图标"
+              onClick={onManageCategories}
+            >
+              <SlidersIcon size={15} />
+              <span>管理类型</span>
+            </button>
           </div>
         </div>
 
@@ -335,22 +385,16 @@ export function SlotForm({
                 disabled={submitting}
                 onChange={(event) => update('nameValue', event.target.value)}
               />
-              <span className="select-wrap value-unit-select">
-                <select
+              <div className="value-unit-select">
+                <Dropdown
                   id={`${uid}-name-unit`}
-                  className="select"
-                  aria-label={`${categoryMeta.valueLabel ?? '标称值'}单位`}
                   value={form.nameUnit}
+                  options={valueUnits.map((unit) => ({ value: unit, label: unit }))}
+                  ariaLabel={`${categoryMeta.valueLabel ?? '标称值'}单位`}
                   disabled={submitting}
-                  onChange={(event) => update('nameUnit', event.target.value)}
-                >
-                  {valueUnits.map((unit) => (
-                    <option key={unit} value={unit}>
-                      {unit}
-                    </option>
-                  ))}
-                </select>
-              </span>
+                  onChange={(value) => update('nameUnit', value)}
+                />
+              </div>
             </div>
             <span className="field-hint">
               名称固定带单位，将生成「{namePreview}」；可切换{' '}
@@ -481,24 +525,21 @@ export function SlotForm({
               onChange={(event) => handleQuantityChange(event.target.value)}
             />
           </label>
-          <label className="field" htmlFor={`${uid}-status`}>
-            <span className="field-label">库存状态</span>
-            <span className="select-wrap">
-              <select
-                id={`${uid}-status`}
-                className="select"
-                value={form.status}
-                disabled={submitting}
-                onChange={(event) => update('status', event.target.value as SlotStatus)}
-              >
-                {EDITABLE_STATUSES.map((status) => (
-                  <option key={status} value={status}>
-                    {STATUS_META[status].label}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
+          <div className="field">
+            <label className="field-label" htmlFor={`${uid}-status`}>
+              库存状态
+            </label>
+            <Dropdown
+              id={`${uid}-status`}
+              value={form.status}
+              options={EDITABLE_STATUSES.map((status) => ({
+                value: status,
+                label: STATUS_META[status].label,
+              }))}
+              disabled={submitting}
+              onChange={(value) => update('status', value as SlotStatus)}
+            />
+          </div>
         </div>
         {isZeroQuantity && (
           <p className="form-hint form-hint-warn">

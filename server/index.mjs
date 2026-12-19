@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import {
   HttpError,
   SLOT_COUNT,
+  createCategory,
   createSet,
   createSlot,
+  deleteCategory,
   deleteSet,
   deleteSlot,
   getBootstrapData,
@@ -14,12 +16,14 @@ import {
   getSet,
   getSlot,
   listActivity,
+  listCategories,
   listSets,
   listSlots,
   moveSet,
   moveSlot,
   redoLast,
   undoLast,
+  updateCategory,
   updateSet,
   updateSlot,
   dbPath,
@@ -29,18 +33,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, '../dist');
 const PORT = Number(process.env.PORT) || 3001;
 const HOST = process.env.HOST || '127.0.0.1';
-
-const CATEGORY_LABELS = {
-  resistor: '电阻',
-  capacitor: '电容',
-  diode: '二极管',
-  transistor: '三极管 / MOS',
-  led: 'LED',
-  ferrite: '磁珠',
-  ic: '芯片',
-  connector: '连接器',
-  other: '其他',
-};
 
 const STATUS_LABELS = {
   ok: '在库',
@@ -76,6 +68,14 @@ function parseSetId(raw) {
   return id;
 }
 
+function parseCategoryKey(raw) {
+  const key = String(raw ?? '').trim();
+  if (!key || key.length > 64 || !/^[a-zA-Z0-9_-]+$/.test(key)) {
+    throw new HttpError(400, '类型标识不正确');
+  }
+  return key;
+}
+
 function csvCell(value) {
   const text = value === null || value === undefined ? '' : String(value);
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
@@ -101,6 +101,35 @@ app.get('/api/sets', (_req, res) => {
 // 一次性返回所有存储集、仓位与可撤销状态，供前端做即时切换、跨集搜索与编辑。
 app.get('/api/bootstrap', (_req, res) => {
   res.json(getBootstrapData());
+});
+
+/* ------------------------------ 元器件类型 ------------------------------ */
+
+app.get('/api/categories', (_req, res) => {
+  res.json({ categories: listCategories() });
+});
+
+app.post('/api/categories', (req, res) => {
+  res.status(201).json({
+    category: createCategory(req.body ?? {}),
+    categories: listCategories(),
+  });
+});
+
+app.patch('/api/categories/:key', (req, res) => {
+  const key = parseCategoryKey(req.params.key);
+  res.json({
+    category: updateCategory(key, req.body ?? {}),
+    categories: listCategories(),
+  });
+});
+
+app.delete('/api/categories/:key', (req, res) => {
+  const key = parseCategoryKey(req.params.key);
+  res.json({
+    removed: deleteCategory(key),
+    categories: listCategories(),
+  });
 });
 
 app.post('/api/sets', (req, res) => {
@@ -205,6 +234,9 @@ app.get('/api/sets/:setId/export.csv', (req, res) => {
   const setId = parseSetId(req.params.setId);
   const set = getSet(setId);
   const { slots } = listSlots(setId);
+  const categoryLabels = new Map(
+    listCategories().map((category) => [category.key, category.label]),
+  );
   const header = [
     '存储集',
     '位置',
@@ -230,7 +262,9 @@ app.get('/api/sets/:setId/export.csv', (req, res) => {
       slot.position,
       row,
       col,
-      slot.occupied ? CATEGORY_LABELS[slot.category] ?? slot.category : '',
+      slot.occupied
+        ? categoryLabels.get(slot.category) ?? slot.category
+        : '',
       slot.name,
       slot.value,
       slot.package,

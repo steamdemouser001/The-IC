@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import type { Category } from '../types';
 
 interface IconProps {
   size?: number;
@@ -22,7 +21,7 @@ function svgProps(size = 16, className?: string) {
   };
 }
 
-const CATEGORY_PATHS: Record<Category, ReactNode> = {
+const CATEGORY_PATHS: Record<string, ReactNode> = {
   resistor: (
     <path d="M2 12h3.3l1.5-4.4 2.7 8.8 2.7-8.8 2.7 8.8 1.5-4.4H22" />
   ),
@@ -60,19 +59,70 @@ const CATEGORY_PATHS: Record<Category, ReactNode> = {
       <path d="M8 3.5v3.2M12 3.5v3.2M16 3.5v3.2M8 17.3v3.2M12 17.3v3.2M16 17.3v3.2" />
     </>
   ),
+  inductor: (
+    <>
+      <path d="M2 12h3M19 12h3" />
+      <path d="M5 12a2 2 0 014 0a2 2 0 014 0a2 2 0 014 0" />
+    </>
+  ),
+  crystal: (
+    <>
+      <rect x="8" y="6" width="8" height="12" rx="1" />
+      <path d="M4.5 6v12M19.5 6v12M2 12h2.5M19.5 12H22" />
+    </>
+  ),
+  switch: (
+    <>
+      <path d="M2.5 12h5M16.5 12h5M9 12l7-4" />
+      <circle cx="8" cy="12" r="1.4" />
+      <circle cx="16" cy="12" r="1.4" />
+    </>
+  ),
+  battery: (
+    <>
+      <rect x="3" y="7" width="16" height="10" rx="1.5" />
+      <path d="M21 10v4M7 12h4M9 10v4" />
+    </>
+  ),
+  sensor: (
+    <>
+      <circle cx="12" cy="12" r="2" />
+      <path d="M8 8a5.7 5.7 0 000 8M16 8a5.7 5.7 0 010 8M5.2 5.2a9.6 9.6 0 000 13.6M18.8 5.2a9.6 9.6 0 010 13.6" />
+    </>
+  ),
+  module: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="1.5" />
+      <path d="M7 9h4v3H7zM14 9h3M14 13h3M7 15h10" />
+    </>
+  ),
+  fuse: (
+    <>
+      <rect x="5" y="8" width="14" height="8" rx="2" />
+      <path d="M2 12h3M19 12h3M9 12h6" />
+    </>
+  ),
+  antenna: (
+    <>
+      <path d="M12 4v12M8 16l-3.5 4.5M16 16l3.5 4.5" />
+      <path d="M7 7a7 7 0 0110 0M9.4 9.6a3.7 3.7 0 015.2 0" />
+    </>
+  ),
   other: (
     <path d="M12 2.5l8 4.4v10.2l-8 4.4-8-4.4V6.9l8-4.4zM4 6.9l8 4.4 8-4.4M12 11.3v10.2" />
   ),
 };
 
 export function CategoryIcon({
+  icon,
   category,
   size = 18,
   className,
-}: IconProps & { category: Category | null | undefined }) {
+}: IconProps & { icon?: string; category?: string | null }) {
+  const key = icon ?? category ?? 'other';
   return (
     <svg {...svgProps(size, className)}>
-      {CATEGORY_PATHS[category ?? 'other']}
+      {CATEGORY_PATHS[key] ?? CATEGORY_PATHS.other}
     </svg>
   );
 }
@@ -248,6 +298,16 @@ export function EnterIcon({ size = 16, className }: IconProps) {
   return (
     <svg {...svgProps(size, className)}>
       <path d="M20 4v7a4 4 0 01-4 4H5M9.5 10.5L5 15l4.5 4.5" />
+    </svg>
+  );
+}
+
+export function SlidersIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M4 7h9M16.5 7H20M4 17h3.5M11 17h9" />
+      <circle cx="14.8" cy="7" r="1.8" />
+      <circle cx="9.3" cy="17" r="1.8" />
     </svg>
   );
 }

@@ -4,6 +4,7 @@ import { ApiError, api } from './api';
 import type {
   ActivityItem,
   BootstrapData,
+  CategoryDef,
   FieldOptions,
   HistoryActionResponse,
   HistoryState,
@@ -18,6 +19,10 @@ import type {
   ToastMessage,
 } from './types';
 import {
+  BUILTIN_CATEGORIES,
+  normalizeCategories,
+} from './data/meta';
+import {
   computeStats,
   makeEmptySlot,
   makeEmptySlots,
@@ -25,6 +30,7 @@ import {
   slotToPayload,
   suggestSetName,
 } from './lib/format';
+import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { EditSlotModal } from './components/EditSlotModal';
 import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
 import { Inspector } from './components/Inspector';
@@ -121,6 +127,8 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
 export default function App() {
   const [sets, setSets] = useState<StorageSet[]>([]);
   const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
+  const [categories, setCategories] = useState<CategoryDef[]>(BUILTIN_CATEGORIES);
+  const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
   const [currentSetId, setCurrentSetId] = useState<number | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityVersion, setActivityVersion] = useState(0);
@@ -179,7 +187,20 @@ export default function App() {
     [setsWithCounts, currentSetId],
   );
   const currentSlots = currentSetId !== null ? slotsBySet[currentSetId] ?? EMPTY_SLOTS : EMPTY_SLOTS;
-  const stats = useMemo<InventoryStats>(() => computeStats(currentSlots), [currentSlots]);
+  const stats = useMemo<InventoryStats>(
+    () => computeStats(currentSlots, categories),
+    [currentSlots, categories],
+  );
+  const categoryUsage = useMemo<Record<string, number>>(() => {
+    const counts: Record<string, number> = {};
+    for (const list of Object.values(slotsBySet)) {
+      for (const slot of list) {
+        if (!slot.occupied || !slot.category) continue;
+        counts[slot.category] = (counts[slot.category] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [slotsBySet]);
   const selectedSlot = useMemo(
     () => (selectedPos !== null ? currentSlots.find((slot) => slot.position === selectedPos) ?? null : null),
     [currentSlots, selectedPos],
@@ -234,6 +255,7 @@ export default function App() {
 
       setSets(sorted);
       setSlotsBySet(normalized);
+      setCategories(normalizeCategories(data.categories));
       setFieldOptions(normalizeFieldOptions(data.fieldOptions));
       setHistory(data.history ?? EMPTY_HISTORY);
       currentSetIdRef.current = active.id;
@@ -461,6 +483,38 @@ export default function App() {
       return next ?? previous;
     });
   }, []);
+
+  /* ----------------------------- 元器件类型管理 ----------------------------- */
+
+  const openCategoryManager = useCallback(() => setCategoryManagerOpen(true), []);
+  const closeCategoryManager = useCallback(() => setCategoryManagerOpen(false), []);
+
+  const handleCreateCategory = useCallback(
+    async (label: string, icon: string) => {
+      const { category, categories: nextCategories } = await api.createCategory(label, icon);
+      setCategories(normalizeCategories(nextCategories));
+      showToast(`已新增类型「${category.label}」`, 'success');
+    },
+    [showToast],
+  );
+
+  const handleUpdateCategoryIcon = useCallback(
+    async (key: string, icon: string) => {
+      const { category, categories: nextCategories } = await api.updateCategory(key, { icon });
+      setCategories(normalizeCategories(nextCategories));
+      showToast(`已更新「${category.label}」的图标`, 'success');
+    },
+    [showToast],
+  );
+
+  const handleDeleteCategory = useCallback(
+    async (key: string) => {
+      const { removed, categories: nextCategories } = await api.deleteCategory(key);
+      setCategories(normalizeCategories(nextCategories));
+      showToast(`已删除类型「${removed.label}」`, 'default');
+    },
+    [showToast],
+  );
 
   const openQuickAdd = useCallback((position: number | null) => {
     setFormError(null);
@@ -743,6 +797,7 @@ export default function App() {
     currentSetIdRef.current = targetSet.id;
     setSets(sorted);
     setSlotsBySet(normalized);
+    if (payload.categories) setCategories(normalizeCategories(payload.categories));
     setHistory(payload.history ?? EMPTY_HISTORY);
     setCurrentSetId(targetSet.id);
     setEditModal(null);
@@ -772,6 +827,7 @@ export default function App() {
         moveModal ||
         quickAdd ||
         setDialog ||
+        categoryManagerOpen ||
         loading ||
         loadError
       ) {
@@ -800,6 +856,7 @@ export default function App() {
       moveModal,
       quickAdd,
       setDialog,
+      categoryManagerOpen,
       loading,
       loadError,
       history.canUndo,
@@ -864,7 +921,7 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (quickAdd || editModal || moveModal || setDialog || loading || loadError) return;
+      if (quickAdd || editModal || moveModal || setDialog || categoryManagerOpen || loading || loadError) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -886,7 +943,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quickAdd, editModal, moveModal, setDialog, loading, loadError, stats.empty, openQuickAdd, showToast]);
+  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
 
   useEffect(() => {
     if (!(typeof window !== 'undefined')) return;
@@ -907,6 +964,7 @@ export default function App() {
         editModal ||
         moveModal ||
         setDialog ||
+        categoryManagerOpen ||
         loading ||
         loadError ||
         submitting ||
@@ -934,6 +992,7 @@ export default function App() {
     editModal,
     moveModal,
     setDialog,
+    categoryManagerOpen,
     loading,
     loadError,
     submitting,
@@ -963,7 +1022,8 @@ export default function App() {
     quickAdd !== null ||
     editModal !== null ||
     moveModal !== null ||
-    setDialog !== null;
+    setDialog !== null ||
+    categoryManagerOpen;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
 
@@ -998,12 +1058,14 @@ export default function App() {
             currentSetId={currentSetId}
             currentSetName={headerSetName}
             slotsBySet={slotsBySet}
+            categories={categories}
             suspended={
               loading ||
               quickAdd !== null ||
               editModal !== null ||
               moveModal !== null ||
-              setDialog !== null
+              setDialog !== null ||
+              categoryManagerOpen
             }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
@@ -1091,6 +1153,7 @@ export default function App() {
               open={panelOpen}
               currentSet={currentSet}
               selectedSlot={selectedSlot}
+              categories={categories}
               submitting={submitting}
               activity={activity}
               history={history}
@@ -1104,6 +1167,7 @@ export default function App() {
               onDelete={handleDeleteSlot}
               onMove={openMoveSlot}
               onQuickAdd={(position) => openQuickAdd(position)}
+              onManageCategories={openCategoryManager}
               onDeselect={handleInspectorDeselect}
               onClosePanel={handleClosePanel}
             />
@@ -1117,6 +1181,7 @@ export default function App() {
             <GridCanvas
               ref={canvasRef}
               slots={currentSlots}
+              categories={categories}
               selectedPos={selectedPos}
               previewPos={previewPos}
               statusFilter={statusFilter}
@@ -1125,7 +1190,8 @@ export default function App() {
                 quickAdd !== null ||
                 editModal !== null ||
                 moveModal !== null ||
-                setDialog !== null
+                setDialog !== null ||
+                categoryManagerOpen
               }
               busy={switching}
               onSelect={handleCanvasSelect}
@@ -1140,6 +1206,7 @@ export default function App() {
         <QuickAddModal
           key={quickAdd.key}
           slots={currentSlots}
+          categories={categories}
           fieldOptions={fieldOptions}
           currentSetName={currentSet.name}
           initialPosition={quickAdd.position}
@@ -1147,6 +1214,7 @@ export default function App() {
           error={formError}
           onSubmit={handleQuickAddSubmit}
           onClearError={() => setFormError(null)}
+          onManageCategories={openCategoryManager}
           onClose={closeQuickAdd}
         />
       )}
@@ -1155,11 +1223,13 @@ export default function App() {
         <EditSlotModal
           key={editModal.key}
           slot={editTargetSlot}
+          categories={categories}
           fieldOptions={fieldOptions}
           currentSetName={currentSet.name}
           submitting={submitting}
           error={formError}
           onSubmit={handleSaveEdit}
+          onManageCategories={openCategoryManager}
           onClose={closeEditModal}
         />
       )}
@@ -1190,6 +1260,17 @@ export default function App() {
           onSubmit={handleSetDialogSubmit}
           onDelete={handleSetDelete}
           onClose={closeSetDialog}
+        />
+      )}
+
+      {categoryManagerOpen && (
+        <CategoryManagerModal
+          categories={categories}
+          usageCounts={categoryUsage}
+          onCreate={handleCreateCategory}
+          onUpdateIcon={handleUpdateCategoryIcon}
+          onDelete={handleDeleteCategory}
+          onClose={closeCategoryManager}
         />
       )}
 

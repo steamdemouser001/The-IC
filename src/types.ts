@@ -1,13 +1,19 @@
-export type Category =
-  | 'resistor'
-  | 'capacitor'
-  | 'diode'
-  | 'transistor'
-  | 'led'
-  | 'ferrite'
-  | 'ic'
-  | 'connector'
-  | 'other';
+export type Category = string;
+
+export interface CategoryDef {
+  key: string;
+  label: string;
+  short: string;
+  icon: string;
+  en: string;
+  pinyin: string;
+  valueUnits?: string[];
+  valueLabel?: string;
+  namePlaceholder: string;
+  valuePlaceholder: string;
+  order: number;
+  builtIn: boolean;
+}
 
 export type SlotStatus = 'ok' | 'low' | 'out' | 'reserved';
 export type SlotDisplayStatus = SlotStatus | 'empty';
@@ -69,7 +75,7 @@ export interface InventoryStats {
   empty: number;
   total: number;
   byStatus: Record<SlotDisplayStatus, number>;
-  byCategory: Record<Category, number>;
+  byCategory: Record<string, number>;
 }
 
 export interface HistoryState {
@@ -87,6 +93,7 @@ export type FieldOptions = Record<OptionField, string[]>;
 export interface BootstrapData {
   sets: StorageSet[];
   slotsBySet: Record<string, Slot[]>;
+  categories?: CategoryDef[];
   fieldOptions?: FieldOptions;
   history: HistoryState;
 }

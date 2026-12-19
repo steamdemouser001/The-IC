@@ -1,108 +1,207 @@
-import type { Category, SlotDisplayStatus, SlotStatus } from '../types';
+import type { CategoryDef, SlotDisplayStatus, SlotStatus } from '../types';
 
-export interface CategoryMeta {
-  label: string;
-  short: string;
-  en: string;
-  pinyin: string;
-  namePlaceholder: string;
-  valuePlaceholder: string;
-  /** 该类别使用“数值 + 数量级单位”录入时的可选单位，首项为默认单位 */
-  valueUnits?: string[];
-  /** 带单位数值字段的标题，如“阻值”“容值” */
-  valueLabel?: string;
-}
-
-export const CATEGORY_ORDER: Category[] = [
-  'resistor',
-  'capacitor',
-  'diode',
-  'transistor',
-  'led',
-  'ferrite',
-  'ic',
-  'connector',
-  'other',
+export const CATEGORY_ICON_PRESETS: Array<{ id: string; label: string }> = [
+  { id: 'resistor', label: '电阻' },
+  { id: 'capacitor', label: '电容' },
+  { id: 'diode', label: '二极管' },
+  { id: 'transistor', label: '三极管' },
+  { id: 'led', label: 'LED' },
+  { id: 'ferrite', label: '磁珠' },
+  { id: 'ic', label: '芯片' },
+  { id: 'connector', label: '连接器' },
+  { id: 'inductor', label: '电感' },
+  { id: 'crystal', label: '晶振' },
+  { id: 'switch', label: '开关' },
+  { id: 'battery', label: '电源' },
+  { id: 'sensor', label: '传感器' },
+  { id: 'module', label: '模块' },
+  { id: 'fuse', label: '保险丝' },
+  { id: 'antenna', label: '天线' },
+  { id: 'other', label: '通用' },
 ];
 
-export const CATEGORY_META: Record<Category, CategoryMeta> = {
-  resistor: {
+export const BUILTIN_CATEGORIES: CategoryDef[] = [
+  {
+    key: 'resistor',
     label: '电阻',
     short: '电阻',
+    icon: 'resistor',
     en: 'resistor',
     pinyin: 'dianzu',
     namePlaceholder: '如 10kΩ',
     valuePlaceholder: '如 精密薄膜电阻（选填）',
     valueUnits: ['Ω', 'kΩ', 'MΩ'],
     valueLabel: '阻值',
+    order: 1,
+    builtIn: true,
   },
-  capacitor: {
+  {
+    key: 'capacitor',
     label: '电容',
     short: '电容',
+    icon: 'capacitor',
     en: 'capacitor',
     pinyin: 'dianrong',
     namePlaceholder: '如 100nF',
     valuePlaceholder: '如 X7R 陶瓷电容（选填）',
     valueUnits: ['pF', 'nF', 'µF'],
     valueLabel: '容值',
+    order: 2,
+    builtIn: true,
   },
-  diode: {
+  {
+    key: 'diode',
     label: '二极管',
     short: '二极管',
+    icon: 'diode',
     en: 'diode',
     pinyin: 'erjiguan',
     namePlaceholder: '如 1N4148WS',
     valuePlaceholder: '如 开关二极管',
+    order: 3,
+    builtIn: true,
   },
-  transistor: {
+  {
+    key: 'transistor',
     label: '三极管 / MOS',
     short: '三极管',
+    icon: 'transistor',
     en: 'transistor mosfet bjt',
     pinyin: 'sanjiguan',
     namePlaceholder: '如 AO3400',
     valuePlaceholder: '如 N 沟道 MOSFET',
+    order: 4,
+    builtIn: true,
   },
-  led: {
+  {
+    key: 'led',
     label: 'LED',
     short: 'LED',
+    icon: 'led',
     en: 'led light emitting diode',
     pinyin: 'led',
     namePlaceholder: '如 红色 LED',
     valuePlaceholder: '如 红色 / 翠绿',
+    order: 5,
+    builtIn: true,
   },
-  ferrite: {
+  {
+    key: 'ferrite',
     label: '磁珠',
     short: '磁珠',
+    icon: 'ferrite',
     en: 'ferrite bead inductor',
     pinyin: 'cizhu',
     namePlaceholder: '如 600Ω 磁珠',
     valuePlaceholder: '如 600Ω@100MHz',
+    order: 6,
+    builtIn: true,
   },
-  ic: {
+  {
+    key: 'ic',
     label: '芯片',
     short: '芯片',
+    icon: 'ic',
     en: 'ic chip integrated circuit',
     pinyin: 'xinpian',
     namePlaceholder: '如 TL431',
     valuePlaceholder: '如 可调基准源',
+    order: 7,
+    builtIn: true,
   },
-  connector: {
+  {
+    key: 'connector',
     label: '连接器',
     short: '连接器',
+    icon: 'connector',
     en: 'connector header socket',
     pinyin: 'lianjieqi',
     namePlaceholder: '如 排针 1×4',
     valuePlaceholder: '如 2.54mm 直插',
+    order: 8,
+    builtIn: true,
   },
-  other: {
+  {
+    key: 'other',
     label: '其他',
     short: '其他',
+    icon: 'other',
     en: 'other',
     pinyin: 'qita',
     namePlaceholder: '如 轻触开关',
     valuePlaceholder: '如 6×6×5mm',
+    order: 9,
+    builtIn: true,
   },
-};
+];
+
+export function sortCategories(list: CategoryDef[]): CategoryDef[] {
+  return [...list].sort(
+    (a, b) => a.order - b.order || a.label.localeCompare(b.label, 'zh-CN'),
+  );
+}
+
+export function normalizeCategories(raw: CategoryDef[] | undefined): CategoryDef[] {
+  if (!Array.isArray(raw)) return BUILTIN_CATEGORIES;
+  const seen = new Set<string>();
+  const list: CategoryDef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const key = typeof item.key === 'string' ? item.key.trim() : '';
+    const label = typeof item.label === 'string' ? item.label.trim() : '';
+    if (!key || !label || seen.has(key)) continue;
+    seen.add(key);
+    const valueUnits = Array.isArray(item.valueUnits)
+      ? item.valueUnits.filter((unit): unit is string => typeof unit === 'string' && Boolean(unit))
+      : undefined;
+    list.push({
+      key,
+      label,
+      short: typeof item.short === 'string' && item.short.trim() ? item.short.trim() : label,
+      icon: typeof item.icon === 'string' && item.icon ? item.icon : 'other',
+      en: typeof item.en === 'string' ? item.en : label,
+      pinyin: typeof item.pinyin === 'string' ? item.pinyin : '',
+      valueUnits: valueUnits && valueUnits.length > 0 ? valueUnits : undefined,
+      valueLabel:
+        typeof item.valueLabel === 'string' && item.valueLabel ? item.valueLabel : undefined,
+      namePlaceholder:
+        typeof item.namePlaceholder === 'string' && item.namePlaceholder
+          ? item.namePlaceholder
+          : '如 型号或名称',
+      valuePlaceholder:
+        typeof item.valuePlaceholder === 'string' && item.valuePlaceholder
+          ? item.valuePlaceholder
+          : '如 参数 / 型号（选填）',
+      order: Number.isFinite(item.order) ? item.order : list.length + 1,
+      builtIn: Boolean(item.builtIn),
+    });
+  }
+  return list.length > 0 ? sortCategories(list) : BUILTIN_CATEGORIES;
+}
+
+export function getCategoryMeta(
+  categories: CategoryDef[],
+  key: string | null | undefined,
+): CategoryDef {
+  const list = categories.length > 0 ? categories : BUILTIN_CATEGORIES;
+  if (key) {
+    const found = list.find((category) => category.key === key);
+    if (found) return found;
+    return {
+      key,
+      label: key,
+      short: key.length > 6 ? key.slice(0, 6) : key,
+      icon: 'other',
+      en: key,
+      pinyin: '',
+      namePlaceholder: '如 型号或名称',
+      valuePlaceholder: '如 参数 / 型号（选填）',
+      order: 9999,
+      builtIn: false,
+    };
+  }
+  return list.find((category) => category.key === 'other') ?? list[0];
+}
 
 export const STATUS_ORDER: SlotDisplayStatus[] = ['ok', 'low', 'out', 'reserved', 'empty'];
 

@@ -1,5 +1,5 @@
-import type { Slot } from '../types';
-import { CATEGORY_META, STATUS_META } from '../data/meta';
+import type { CategoryDef, Slot } from '../types';
+import { STATUS_META, getCategoryMeta } from '../data/meta';
 import { pad2, positionToCoord } from './format';
 
 export type SearchMode = 'fuzzy' | 'regex';
@@ -49,10 +49,10 @@ export function normalizeSearchText(text: string): string {
     .trim();
 }
 
-function buildFields(entry: SearchEntry): SearchField[] {
+function buildFields(entry: SearchEntry, categories: CategoryDef[]): SearchField[] {
   const { slot, setName } = entry;
   const { row, col } = positionToCoord(slot.position);
-  const category = slot.category ? CATEGORY_META[slot.category] : null;
+  const category = slot.category ? getCategoryMeta(categories, slot.category) : null;
 
   const rawFields: Array<{ key: string; raw: string; weight: number }> = [
     { key: 'name', raw: slot.occupied ? slot.name : '', weight: 10 },
@@ -141,7 +141,11 @@ function fieldMatchScore(token: string, text: string): number {
   return 0;
 }
 
-function runFuzzy(entries: SearchEntry[], rawQuery: string): SearchOutcome {
+function runFuzzy(
+  entries: SearchEntry[],
+  rawQuery: string,
+  categories: CategoryDef[],
+): SearchOutcome {
   const tokens = rawQuery
     .split(/\s+/)
     .map((token) => normalizeSearchText(token))
@@ -155,7 +159,7 @@ function runFuzzy(entries: SearchEntry[], rawQuery: string): SearchOutcome {
 
   for (const entry of entries) {
     const { slot } = entry;
-    const fields = buildFields(entry);
+    const fields = buildFields(entry, categories);
     let total = 0;
     let matchedAll = true;
 
@@ -204,7 +208,11 @@ function runFuzzy(entries: SearchEntry[], rawQuery: string): SearchOutcome {
   return { results, error: null };
 }
 
-function runRegex(entries: SearchEntry[], rawQuery: string): SearchOutcome {
+function runRegex(
+  entries: SearchEntry[],
+  rawQuery: string,
+  categories: CategoryDef[],
+): SearchOutcome {
   let regex: RegExp;
   try {
     regex = new RegExp(rawQuery, 'i');
@@ -218,7 +226,7 @@ function runRegex(entries: SearchEntry[], rawQuery: string): SearchOutcome {
 
   const results: SearchResult[] = [];
   for (const entry of entries) {
-    const fields = buildFields(entry);
+    const fields = buildFields(entry, categories);
     let score = 0;
     let matched = false;
     for (const field of fields) {
@@ -252,10 +260,13 @@ export function runSearch(
   entries: SearchEntry[],
   rawQuery: string,
   mode: SearchMode,
+  categories: CategoryDef[] = [],
 ): SearchOutcome {
   const query = rawQuery.trim();
   if (!query) return { results: [], error: null };
-  return mode === 'regex' ? runRegex(entries, query) : runFuzzy(entries, query);
+  return mode === 'regex'
+    ? runRegex(entries, query, categories)
+    : runFuzzy(entries, query, categories);
 }
 
 function mergeRanges(ranges: HighlightRange[]): HighlightRange[] {

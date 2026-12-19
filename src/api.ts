@@ -1,6 +1,7 @@
 import type {
   ActivityItem,
   BootstrapData,
+  CategoryDef,
   HistoryActionResponse,
   HistoryState,
   Slot,
@@ -152,4 +153,22 @@ export const api = {
   undo: () => request<HistoryActionResponse>('/api/undo', { method: 'POST' }),
 
   redo: () => request<HistoryActionResponse>('/api/redo', { method: 'POST' }),
+
+  createCategory: (label: string, icon: string) =>
+    request<{ category: CategoryDef; categories: CategoryDef[] }>(
+      '/api/categories',
+      jsonOptions('POST', { label, icon }),
+    ),
+
+  updateCategory: (key: string, patch: { label?: string; icon?: string }) =>
+    request<{ category: CategoryDef; categories: CategoryDef[] }>(
+      `/api/categories/${encodeURIComponent(key)}`,
+      jsonOptions('PATCH', patch),
+    ),
+
+  deleteCategory: (key: string) =>
+    request<{ removed: CategoryDef; categories: CategoryDef[] }>(
+      `/api/categories/${encodeURIComponent(key)}`,
+      { method: 'DELETE' },
+    ),
 };

@@ -17,18 +17,105 @@ fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 export const SLOT_COUNT = 100;
 export const SET_NAME_MAX = 24;
 export const SET_NOTE_MAX = 80;
-export const CATEGORIES = [
-  'resistor',
-  'capacitor',
-  'diode',
-  'transistor',
-  'led',
-  'ferrite',
-  'ic',
-  'connector',
-  'other',
-];
+export const CATEGORY_NAME_MAX = 16;
 export const STATUSES = ['ok', 'low', 'out', 'reserved'];
+
+const BUILTIN_CATEGORIES = [
+  {
+    key: 'resistor',
+    label: '电阻',
+    short: '电阻',
+    icon: 'resistor',
+    en: 'resistor',
+    pinyin: 'dianzu',
+    valueUnits: ['Ω', 'kΩ', 'MΩ'],
+    valueLabel: '阻值',
+    namePlaceholder: '如 10kΩ',
+    valuePlaceholder: '如 精密薄膜电阻（选填）',
+  },
+  {
+    key: 'capacitor',
+    label: '电容',
+    short: '电容',
+    icon: 'capacitor',
+    en: 'capacitor',
+    pinyin: 'dianrong',
+    valueUnits: ['pF', 'nF', 'µF'],
+    valueLabel: '容值',
+    namePlaceholder: '如 100nF',
+    valuePlaceholder: '如 X7R 陶瓷电容（选填）',
+  },
+  {
+    key: 'diode',
+    label: '二极管',
+    short: '二极管',
+    icon: 'diode',
+    en: 'diode',
+    pinyin: 'erjiguan',
+    namePlaceholder: '如 1N4148WS',
+    valuePlaceholder: '如 开关二极管',
+  },
+  {
+    key: 'transistor',
+    label: '三极管 / MOS',
+    short: '三极管',
+    icon: 'transistor',
+    en: 'transistor mosfet bjt',
+    pinyin: 'sanjiguan',
+    namePlaceholder: '如 AO3400',
+    valuePlaceholder: '如 N 沟道 MOSFET',
+  },
+  {
+    key: 'led',
+    label: 'LED',
+    short: 'LED',
+    icon: 'led',
+    en: 'led light emitting diode',
+    pinyin: 'led',
+    namePlaceholder: '如 红色 LED',
+    valuePlaceholder: '如 红色 / 翠绿',
+  },
+  {
+    key: 'ferrite',
+    label: '磁珠',
+    short: '磁珠',
+    icon: 'ferrite',
+    en: 'ferrite bead inductor',
+    pinyin: 'cizhu',
+    namePlaceholder: '如 600Ω 磁珠',
+    valuePlaceholder: '如 600Ω@100MHz',
+  },
+  {
+    key: 'ic',
+    label: '芯片',
+    short: '芯片',
+    icon: 'ic',
+    en: 'ic chip integrated circuit',
+    pinyin: 'xinpian',
+    namePlaceholder: '如 TL431',
+    valuePlaceholder: '如 可调基准源',
+  },
+  {
+    key: 'connector',
+    label: '连接器',
+    short: '连接器',
+    icon: 'connector',
+    en: 'connector header socket',
+    pinyin: 'lianjieqi',
+    namePlaceholder: '如 排针 1×4',
+    valuePlaceholder: '如 2.54mm 直插',
+  },
+  {
+    key: 'other',
+    label: '其他',
+    short: '其他',
+    icon: 'other',
+    en: 'other',
+    pinyin: 'qita',
+    namePlaceholder: '如 轻触开关',
+    valuePlaceholder: '如 6×6×5mm',
+  },
+];
 
 const MAIN_SET_NAME = '贴片元件主库';
 const MAIN_SET_NOTE = '由《合并表.xlsx》导入的初始仓位';
@@ -116,6 +203,26 @@ const SCHEMA_SQL = `
     created_at TEXT NOT NULL,
     UNIQUE (field, value)
   );
+
+  CREATE TABLE IF NOT EXISTS categories (
+    key TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    short TEXT NOT NULL DEFAULT '',
+    icon TEXT NOT NULL DEFAULT 'other',
+    en TEXT NOT NULL DEFAULT '',
+    pinyin TEXT NOT NULL DEFAULT '',
+    value_units TEXT,
+    value_label TEXT,
+    name_placeholder TEXT NOT NULL DEFAULT '',
+    value_placeholder TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    built_in INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_label_unique
+    ON categories(label COLLATE NOCASE);
 `;
 
 const pad = (position) => String(position).padStart(2, '0');
@@ -302,6 +409,35 @@ function prepareStatements() {
   stmt.listFieldOptions = db.prepare(
     'SELECT field, value FROM field_options ORDER BY id ASC',
   );
+
+  stmt.countCategories = db.prepare('SELECT COUNT(*) AS count FROM categories');
+  stmt.maxCategoryOrder = db.prepare(
+    'SELECT COALESCE(MAX(sort_order), 0) AS max FROM categories',
+  );
+  stmt.allCategories = db.prepare(
+    'SELECT * FROM categories ORDER BY sort_order ASC, created_at ASC',
+  );
+  stmt.getCategoryRow = db.prepare('SELECT * FROM categories WHERE key = ?');
+  stmt.findCategoryByLabel = db.prepare(
+    'SELECT key FROM categories WHERE lower(label) = lower(?) AND key != ?',
+  );
+  stmt.insertCategory = db.prepare(`
+    INSERT INTO categories
+      (key, label, short, icon, en, pinyin, value_units, value_label,
+       name_placeholder, value_placeholder, sort_order, built_in, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  stmt.updateCategory = db.prepare(`
+    UPDATE categories SET label = ?, short = ?, icon = ?, updated_at = ?
+    WHERE key = ?
+  `);
+  stmt.deleteCategory = db.prepare('DELETE FROM categories WHERE key = ?');
+  stmt.countCategoryUsage = db.prepare(
+    'SELECT COUNT(*) AS count FROM slots WHERE category = ?',
+  );
+  stmt.distinctSlotCategories = db.prepare(
+    'SELECT DISTINCT category FROM slots',
+  );
 }
 
 function rowToSet(row) {
@@ -314,6 +450,35 @@ function rowToSet(row) {
     total: SLOT_COUNT,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function rowToCategory(row) {
+  let valueUnits;
+  if (row.value_units) {
+    try {
+      const parsed = JSON.parse(row.value_units);
+      if (Array.isArray(parsed)) {
+        const units = parsed.filter((unit) => typeof unit === 'string' && unit.trim());
+        if (units.length > 0) valueUnits = units;
+      }
+    } catch {
+      valueUnits = undefined;
+    }
+  }
+  return {
+    key: row.key,
+    label: row.label,
+    short: row.short || row.label,
+    icon: row.icon || 'other',
+    en: row.en || '',
+    pinyin: row.pinyin || '',
+    valueUnits,
+    valueLabel: row.value_label || undefined,
+    namePlaceholder: row.name_placeholder || '',
+    valuePlaceholder: row.value_placeholder || '',
+    order: row.sort_order,
+    builtIn: Boolean(row.built_in),
   };
 }
 
@@ -693,7 +858,13 @@ export function getBootstrapData() {
   for (const set of sets) {
     slotsBySet[String(set.id)] = listSlots(set.id).slots;
   }
-  return { sets, slotsBySet, fieldOptions: listFieldOptions(), history: getHistoryState() };
+  return {
+    sets,
+    slotsBySet,
+    categories: listCategories(),
+    fieldOptions: listFieldOptions(),
+    history: getHistoryState(),
+  };
 }
 
 function seedIfEmpty() {
@@ -789,7 +960,10 @@ function normalizePayload(input, existing = null) {
   const source = { ...(existing ?? {}), ...input };
 
   const category = String(source.category ?? '').trim();
-  if (!CATEGORIES.includes(category)) {
+  if (!category) {
+    throw new HttpError(400, '请选择有效的元器件类别', { field: 'category' });
+  }
+  if (!stmt.getCategoryRow.get(category)) {
     throw new HttpError(400, '请选择有效的元器件类别', { field: 'category' });
   }
 
@@ -970,9 +1144,189 @@ function normalizeExistingSlotData() {
   }
 }
 
+/* ------------------------------ 元器件类型 ------------------------------ */
+
+export function listCategories() {
+  return stmt.allCategories.all().map(rowToCategory);
+}
+
+function normalizeCategoryLabel(raw) {
+  const label = typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim() : '';
+  if (!label) {
+    throw new HttpError(400, '请填写类型名称', { field: 'label' });
+  }
+  if (label.length > CATEGORY_NAME_MAX) {
+    throw new HttpError(400, `类型名称不能超过 ${CATEGORY_NAME_MAX} 个字符`, {
+      field: 'label',
+    });
+  }
+  return label;
+}
+
+function normalizeCategoryIcon(raw) {
+  const icon = typeof raw === 'string' ? raw.trim() : '';
+  if (!/^[a-z0-9_-]{1,24}$/.test(icon)) {
+    throw new HttpError(400, '请选择有效的图标', { field: 'icon' });
+  }
+  return icon;
+}
+
+function ensureCategories() {
+  const now = new Date().toISOString();
+  if (Number(stmt.countCategories.get().count) === 0) {
+    BUILTIN_CATEGORIES.forEach((category, index) => {
+      stmt.insertCategory.run(
+        category.key,
+        category.label,
+        category.short,
+        category.icon,
+        category.en,
+        category.pinyin,
+        category.valueUnits ? JSON.stringify(category.valueUnits) : null,
+        category.valueLabel ?? null,
+        category.namePlaceholder,
+        category.valuePlaceholder,
+        index + 1,
+        1,
+        now,
+        now,
+      );
+    });
+  }
+
+  const existing = new Set(stmt.allCategories.all().map((row) => row.key));
+  let order = Number(stmt.maxCategoryOrder.get().max ?? 0);
+  for (const row of stmt.distinctSlotCategories.all()) {
+    const key = String(row.category ?? '').trim();
+    if (!key || existing.has(key)) continue;
+    order += 1;
+    const short = key.length > 6 ? key.slice(0, 6) : key;
+    stmt.insertCategory.run(
+      key,
+      key,
+      short,
+      'other',
+      key,
+      '',
+      null,
+      null,
+      '如 型号或名称',
+      '如 参数 / 型号（选填）',
+      order,
+      0,
+      now,
+      now,
+    );
+    existing.add(key);
+  }
+}
+
+export function createCategory(input) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const label = normalizeCategoryLabel(input.label);
+  const icon = normalizeCategoryIcon(input.icon ?? 'other');
+  if (stmt.findCategoryByLabel.get(label, '')) {
+    throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
+  }
+
+  const now = new Date().toISOString();
+  return withTransaction(() => {
+    let key = '';
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const candidate = `custom_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      if (!stmt.getCategoryRow.get(candidate)) {
+        key = candidate;
+        break;
+      }
+    }
+    if (!key) {
+      throw new HttpError(500, '无法生成类型标识，请重试');
+    }
+    const order = Number(stmt.maxCategoryOrder.get().max ?? 0) + 1;
+    const short = label.length > 6 ? label.slice(0, 6) : label;
+    stmt.insertCategory.run(
+      key,
+      label,
+      short,
+      icon,
+      label,
+      '',
+      null,
+      null,
+      '如 型号或名称',
+      '如 参数 / 型号（选填）',
+      order,
+      0,
+      now,
+      now,
+    );
+    return rowToCategory(stmt.getCategoryRow.get(key));
+  });
+}
+
+export function updateCategory(key, input) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new HttpError(400, '类型标识不正确');
+  }
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const row = stmt.getCategoryRow.get(key);
+  if (!row) {
+    throw new HttpError(404, '类型不存在');
+  }
+
+  let label = row.label;
+  if (input.label !== undefined) {
+    label = normalizeCategoryLabel(input.label);
+    if (stmt.findCategoryByLabel.get(label, key)) {
+      throw new HttpError(409, `已存在名为「${label}」的类型`, { field: 'label' });
+    }
+  }
+  let icon = row.icon;
+  if (input.icon !== undefined) {
+    icon = normalizeCategoryIcon(input.icon);
+  }
+  const short = row.built_in
+    ? row.short || label
+    : label.length > 6
+      ? label.slice(0, 6)
+      : label;
+  const now = new Date().toISOString();
+  stmt.updateCategory.run(label, short, icon, now, key);
+  return rowToCategory(stmt.getCategoryRow.get(key));
+}
+
+export function deleteCategory(key) {
+  if (typeof key !== 'string' || !key.trim()) {
+    throw new HttpError(400, '类型标识不正确');
+  }
+  const row = stmt.getCategoryRow.get(key);
+  if (!row) {
+    throw new HttpError(404, '类型不存在');
+  }
+  if (key === 'other') {
+    throw new HttpError(400, '「其他」是兜底类型，不能删除');
+  }
+  const usage = Number(stmt.countCategoryUsage.get(key).count ?? 0);
+  if (usage > 0) {
+    throw new HttpError(
+      409,
+      `类型「${row.label}」下仍有 ${usage} 个元器件，请先清空或修改这些仓位`,
+    );
+  }
+  stmt.deleteCategory.run(key);
+  return rowToCategory(row);
+}
+
 migrateLegacyIfNeeded();
 createSchema();
 prepareStatements();
+ensureCategories();
 seedIfEmpty();
 normalizeExistingSlotData();
 
