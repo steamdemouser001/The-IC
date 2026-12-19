@@ -7,6 +7,7 @@
 [![Vite](https://img.shields.io/badge/Vite-7-8b5cf6?style=flat-square)](https://vite.dev/)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-1c1f1b?style=flat-square)](https://www.sqlite.org/)
 [![Docker](https://img.shields.io/badge/Docker-ready-2496ed?style=flat-square)](https://github.com/steamdemouser001/The-IC/tree/server)
+[![CI](https://github.com/steamdemouser001/The-IC/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/steamdemouser001/The-IC/actions/workflows/ci.yml)
 
 ![THE IC 主界面](docs/images/canvas.png)
 
