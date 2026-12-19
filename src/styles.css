@@ -6004,3 +6004,459 @@ mark {
     padding: 12px;
   }
 }
+
+/* ==========================================================================
+   移动端体验与触控适配
+   ========================================================================== */
+
+html {
+  overscroll-behavior: none;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+.canvas-viewport {
+  overscroll-behavior: contain;
+  -webkit-touch-callout: none;
+}
+
+.cell {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .cell:hover {
+    transform: none;
+  }
+}
+
+@media (max-width: 760px) {
+  :root {
+    --header-h: calc(96px + env(safe-area-inset-top, 0px));
+  }
+
+  .header {
+    min-height: var(--header-h);
+    gap: 8px;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+  }
+
+  .set-trigger {
+    height: 38px;
+  }
+
+  .set-menu {
+    top: calc(50px + env(safe-area-inset-top, 0px));
+  }
+
+  .history-group {
+    height: 38px;
+  }
+
+  .history-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .btn-quick-add {
+    height: 38px;
+  }
+
+  .header-panel-toggle {
+    width: 38px;
+    height: 38px;
+  }
+
+  .search-box {
+    height: 40px;
+  }
+
+  .search-clear {
+    width: 28px;
+    height: 28px;
+  }
+
+  .search-mode {
+    height: 30px;
+  }
+
+  .search-mode button {
+    height: 26px;
+    font-size: 12px;
+  }
+
+  .search-scope {
+    height: 34px;
+  }
+
+  .search-scope button {
+    height: 30px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .search-list {
+    max-height: min(46dvh, 360px);
+  }
+
+  .search-item {
+    padding: 10px 8px;
+  }
+
+  /* 底部抽屉面板，避免在小屏上整屏遮挡画布 */
+  .inspector {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: min(76dvh, 660px);
+    max-height: calc(100dvh - var(--header-h) - 6px);
+    border-top: 1px solid var(--line-strong);
+    border-right: none;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -18px 48px rgba(20, 22, 18, 0.18);
+    transform: translateY(105%);
+    transition:
+      transform 0.26s cubic-bezier(0.2, 0.8, 0.2, 1),
+      visibility 0.26s;
+  }
+
+  .inspector.is-open {
+    transform: translateY(0);
+  }
+
+  .inspector-head {
+    position: relative;
+    height: 54px;
+    padding: 4px 12px 0 18px;
+    border-radius: 16px 16px 0 0;
+  }
+
+  .inspector-head::before {
+    content: '';
+    position: absolute;
+    top: 7px;
+    left: 50%;
+    width: 38px;
+    height: 4px;
+    margin-left: -19px;
+    border-radius: 999px;
+    background: var(--line-strong);
+  }
+
+  .inspector-head .icon-btn,
+  .modal-head .icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .inspector-label {
+    font-size: 11.5px;
+  }
+
+  .inspector-body {
+    padding: 14px 16px 24px;
+  }
+
+  .inspector-footer {
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .inspector-footer .btn {
+    height: 42px;
+  }
+
+  .status-row {
+    height: 40px;
+    font-size: 13px;
+  }
+
+  .section-action {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  .slot-pos-badge {
+    height: 30px;
+    font-size: 14px;
+  }
+
+  .zoom-bar {
+    left: max(10px, env(safe-area-inset-left, 0px));
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    height: 40px;
+  }
+
+  .zoom-btn {
+    min-width: 40px;
+  }
+
+  .zoom-pct {
+    min-width: 56px;
+    font-size: 12px;
+  }
+
+  .canvas-chip-row {
+    top: 10px;
+    left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .filter-chip button {
+    width: 28px;
+    height: 28px;
+  }
+
+  /* 表单与弹窗：16px 输入字号避免 iOS 聚焦时自动放大整个页面 */
+  input,
+  textarea,
+  select,
+  .input,
+  .textarea,
+  .dropdown-trigger,
+  .combo-input,
+  .login-input {
+    font-size: 16px;
+  }
+
+  .input {
+    height: 40px;
+  }
+
+  .textarea {
+    min-height: 76px;
+  }
+
+  .dropdown-trigger {
+    height: 40px;
+    padding-right: 34px;
+  }
+
+  .combo-toggle {
+    width: 38px;
+    height: 40px;
+  }
+
+  .quick-pos-select .dropdown-trigger,
+  .quick-pos-next {
+    height: 40px;
+  }
+
+  .quick-pos-row {
+    padding: 12px 16px;
+  }
+
+  .cat-picker {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .cat-option {
+    height: 40px;
+    gap: 4px;
+    padding: 0 6px;
+    font-size: 12px;
+  }
+
+  .quick-pos-select .dropdown-trigger {
+    font-size: 16px;
+  }
+
+  .icon-picker {
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 6px;
+  }
+
+  .icon-pick {
+    min-height: 54px;
+    padding: 8px 4px;
+    font-size: 11px;
+  }
+
+  .form-actions .btn {
+    height: 42px;
+  }
+
+  .modal .form-actions {
+    padding-bottom: calc(13px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .modal-backdrop {
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .set-item {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .set-move-btn {
+    width: 32px;
+    height: 34px;
+  }
+
+  .set-foot-btn {
+    height: 38px;
+    font-size: 12px;
+  }
+
+  .dropdown-option {
+    padding: 10px 10px;
+    font-size: 13px;
+  }
+
+  .toast {
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 24px);
+  }
+
+  .toast-action {
+    height: 34px;
+  }
+
+  .toast-close {
+    width: 32px;
+    height: 32px;
+  }
+}
+
+@media (max-width: 560px) {
+  .history-group {
+    display: none;
+  }
+
+  .modal-backdrop {
+    padding-top: max(10px, env(safe-area-inset-top, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .modal {
+    max-height: calc(100dvh - 20px - env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 360px) {
+  .brand {
+    gap: 0;
+  }
+
+  .history-btn {
+    width: 30px;
+  }
+
+  .header-right {
+    gap: 4px;
+  }
+}
+
+/* 服务器版（账号/登录/管理面板）移动端补充 */
+@media (max-width: 760px) {
+  .login-screen {
+    padding-top: calc(14px + env(safe-area-inset-top, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+  }
+
+  .login-input {
+    height: 46px;
+  }
+
+  .login-submit {
+    height: 46px;
+  }
+
+  .user-menu-trigger {
+    width: 40px;
+    height: 40px;
+  }
+
+  .user-menu-trigger .user-menu-avatar {
+    width: 30px;
+    height: 30px;
+  }
+
+  .user-menu-item {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 560px) {
+  .admin-backdrop {
+    padding: 0;
+  }
+
+  .modal.admin-modal {
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
+  .admin-head {
+    padding-top: calc(11px + env(safe-area-inset-top, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+  }
+
+  .admin-head-actions .btn,
+  .admin-head-actions .icon-btn {
+    min-width: 36px;
+    height: 36px;
+  }
+
+  .admin-body .btn-sm {
+    min-height: 38px;
+  }
+
+  .admin-body {
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+
+  .admin-user-actions .btn {
+    min-height: 38px;
+    font-size: 12px;
+  }
+
+  .admin-create-actions .btn,
+  .admin-backup-row .btn,
+  .admin-reset-form .btn,
+  .admin-error .btn {
+    min-height: 38px;
+  }
+
+  .admin-backup-row {
+    flex-wrap: wrap;
+  }
+
+  .admin-backup-row .btn {
+    margin-left: auto;
+  }
+
+  .admin-reset-form .input {
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .admin-reset-form .btn {
+    height: 40px;
+  }
+
+  .admin-link-btn {
+    min-height: 30px;
+    padding: 0 4px;
+  }
+
+  .admin-tab {
+    height: 44px;
+  }
+}

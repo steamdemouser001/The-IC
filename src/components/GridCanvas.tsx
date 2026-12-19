@@ -76,8 +76,23 @@ interface DragState {
   onBackground: boolean;
 }
 
+interface ActivePointer {
+  x: number;
+  y: number;
+}
+
+interface PinchState {
+  pointerIds: [number, number];
+  startDist: number;
+  startMidX: number;
+  startMidY: number;
+  startZoom: number;
+  startTx: number;
+  startTy: number;
+}
+
 function computeFit(w: number, h: number): ViewState {
-  const padX = 26;
+  const padX = w <= 560 ? 10 : 26;
   const padTop = 22;
   const padBottom = 64;
   const availW = Math.max(80, w - padX * 2);
@@ -135,11 +150,23 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
     const autoFitRef = useRef(true);
     const [panning, setPanning] = useState(false);
     const dragRef = useRef<DragState | null>(null);
+    const activePointersRef = useRef<Map<number, ActivePointer>>(new Map());
+    const pinchRef = useRef<PinchState | null>(null);
     const suppressClickRef = useRef(false);
+    const suppressTimerRef = useRef<number | null>(null);
 
     const setView = useCallback((next: ViewState) => {
       viewRef.current = next;
       setViewState(next);
+    }, []);
+
+    const suppressClick = useCallback(() => {
+      suppressClickRef.current = true;
+      if (suppressTimerRef.current !== null) window.clearTimeout(suppressTimerRef.current);
+      suppressTimerRef.current = window.setTimeout(() => {
+        suppressClickRef.current = false;
+        suppressTimerRef.current = null;
+      }, 160);
     }, []);
 
     const cancelAnim = useCallback(() => {
@@ -330,6 +357,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
     useEffect(
       () => () => {
         if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+        if (suppressTimerRef.current !== null) window.clearTimeout(suppressTimerRef.current);
       },
       [],
     );
@@ -389,6 +417,19 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
       return () => window.removeEventListener('keydown', handleKeyDown);
     }, [busy, fitNow, suspended, zoomBy, zoomTo100]);
 
+    // 阻止 iOS Safari 把画布上的双指手势当作页面缩放处理
+    useEffect(() => {
+      const el = viewportRef.current;
+      if (!el) return;
+      const prevent = (event: Event) => event.preventDefault();
+      el.addEventListener('gesturestart', prevent, { passive: false });
+      el.addEventListener('gesturechange', prevent, { passive: false });
+      return () => {
+        el.removeEventListener('gesturestart', prevent);
+        el.removeEventListener('gesturechange', prevent);
+      };
+    }, []);
+
     const endDrag = useCallback(
       (pointerId: number, cancelled: boolean) => {
         const drag = dragRef.current;
@@ -397,10 +438,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
         setPanning(false);
 
         if (drag.moved) {
-          suppressClickRef.current = true;
-          window.setTimeout(() => {
-            suppressClickRef.current = false;
-          }, 140);
+          suppressClick();
         } else if (!cancelled && drag.onBackground) {
           onSelect(null);
         }
@@ -414,14 +452,57 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
           }
         }
       },
-      [onSelect],
+      [onSelect, suppressClick],
     );
+
+    const endPinch = useCallback(() => {
+      pinchRef.current = null;
+      suppressClick();
+    }, [suppressClick]);
 
     const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
       if (suspended || busy) return;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       const target = event.target as HTMLElement;
       if (target.closest('[data-no-pan]')) return;
+
+      const active = activePointersRef.current;
+      active.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+      if (active.size === 2) {
+        cancelAnim();
+        dragRef.current = null;
+        setPanning(false);
+        const ids = Array.from(active.keys()) as [number, number];
+        const first = active.get(ids[0]);
+        const second = active.get(ids[1]);
+        const rect = viewportRef.current?.getBoundingClientRect();
+        if (!first || !second || !rect) return;
+        const dist = Math.hypot(second.x - first.x, second.y - first.y);
+        if (dist <= 0) return;
+        const current = viewRef.current;
+        pinchRef.current = {
+          pointerIds: ids,
+          startDist: dist,
+          startMidX: (first.x + second.x) / 2 - rect.left,
+          startMidY: (first.y + second.y) / 2 - rect.top,
+          startZoom: current.zoom,
+          startTx: current.tx,
+          startTy: current.ty,
+        };
+        autoFitRef.current = false;
+        for (const id of ids) {
+          try {
+            viewportRef.current?.setPointerCapture(id);
+          } catch {
+            /* ignore */
+          }
+        }
+        return;
+      }
+
+      if (active.size > 2) return;
+
       cancelAnim();
       dragRef.current = {
         pointerId: event.pointerId,
@@ -435,6 +516,40 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
     };
 
     const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+      const active = activePointersRef.current;
+      if (active.has(event.pointerId)) {
+        active.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      }
+
+      const pinch = pinchRef.current;
+      if (pinch) {
+        const first = active.get(pinch.pointerIds[0]);
+        const second = active.get(pinch.pointerIds[1]);
+        const rect = viewportRef.current?.getBoundingClientRect();
+        const { w, h } = sizeRef.current;
+        if (!first || !second || !rect || w <= 0 || h <= 0) return;
+        const dist = Math.hypot(second.x - first.x, second.y - first.y);
+        if (dist <= 0) return;
+        const midX = (first.x + second.x) / 2 - rect.left;
+        const midY = (first.y + second.y) / 2 - rect.top;
+        const zoom = clampZoom(pinch.startZoom * (dist / pinch.startDist));
+        const worldX = (pinch.startMidX - pinch.startTx) / pinch.startZoom;
+        const worldY = (pinch.startMidY - pinch.startTy) / pinch.startZoom;
+        cancelAnim();
+        setView(
+          clampView(
+            {
+              zoom,
+              tx: midX - worldX * zoom,
+              ty: midY - worldY * zoom,
+            },
+            w,
+            h,
+          ),
+        );
+        return;
+      }
+
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       const dx = event.clientX - drag.startX;
@@ -469,10 +584,32 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
     };
 
     const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+      activePointersRef.current.delete(event.pointerId);
+      const pinch = pinchRef.current;
+      if (pinch) {
+        if (
+          !activePointersRef.current.has(pinch.pointerIds[0]) ||
+          !activePointersRef.current.has(pinch.pointerIds[1])
+        ) {
+          endPinch();
+        }
+        return;
+      }
       endDrag(event.pointerId, false);
     };
 
     const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+      activePointersRef.current.delete(event.pointerId);
+      const pinch = pinchRef.current;
+      if (pinch) {
+        if (
+          !activePointersRef.current.has(pinch.pointerIds[0]) ||
+          !activePointersRef.current.has(pinch.pointerIds[1])
+        ) {
+          endPinch();
+        }
+        return;
+      }
       endDrag(event.pointerId, true);
     };
 
@@ -480,6 +617,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
       const drag = dragRef.current;
       if (drag && drag.pointerId === event.pointerId && !drag.moved) {
         dragRef.current = null;
+        activePointersRef.current.delete(event.pointerId);
       }
     };
 
@@ -516,7 +654,7 @@ export const GridCanvas = forwardRef<CanvasHandle, GridCanvasProps>(
         onPointerLeave={handlePointerLeave}
         onClickCapture={handleClickCapture}
         role="region"
-        aria-label="10 × 10 仓位画布：滚轮缩放，拖拽平移"
+        aria-label="10 × 10 仓位画布：滚轮或双指缩放，拖拽平移"
         aria-busy={busy}
       >
         <div className="grid-world" style={gridStyle} data-ready={measured ? 'true' : 'false'}>
