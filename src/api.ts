@@ -5,12 +5,17 @@ import type {
   AdminOverview,
   AdminUpdateUserPayload,
   AdminUser,
+  ApiToken,
+  ApiTokenCreated,
   AuthUser,
   BackupInfo,
   BootstrapData,
   CategoryDef,
   HistoryActionResponse,
   HistoryState,
+  ImportCommitResponse,
+  ImportCommitRow,
+  ImportPreviewResponse,
   Slot,
   SlotPayload,
   StorageSet,
@@ -52,7 +57,11 @@ async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && url !== '/api/auth/login') {
+    if (
+      response.status === 401 &&
+      url !== '/api/auth/login' &&
+      url !== '/api/auth/register'
+    ) {
       unauthorizedHandler?.();
     }
     const body = (data ?? {}) as { error?: string; fields?: { field?: string } };
@@ -85,6 +94,12 @@ export const api = {
     request<{ user: AuthUser }>(
       '/api/auth/login',
       jsonOptions('POST', { username, password }),
+    ),
+
+  register: (username: string, password: string, displayName?: string) =>
+    request<{ user: AuthUser }>(
+      '/api/auth/register',
+      jsonOptions('POST', { username, password, displayName }),
     ),
 
   logout: async (): Promise<{ ok: true }> => {
@@ -126,6 +141,63 @@ export const api = {
 
   adminActivity: (limit = 100) =>
     request<{ activity: AdminActivityItem[] }>(`/api/admin/activity?limit=${limit}`),
+
+  apiTokens: () => request<{ tokens: ApiToken[] }>('/api/auth/tokens'),
+
+  createApiToken: (name: string) =>
+    request<ApiTokenCreated>(
+      '/api/auth/tokens',
+      jsonOptions('POST', { name }),
+    ),
+
+  revokeApiToken: (id: number) =>
+    request<{ removed: { id: number; name: string }; ok: true }>(
+      `/api/auth/tokens/${id}`,
+      { method: 'DELETE' },
+    ),
+
+  previewImport: async (file: File): Promise<ImportPreviewResponse> => {
+    let response: Response;
+    try {
+      response = await fetch(
+        `/api/import/preview?filename=${encodeURIComponent(file.name)}`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file,
+        },
+      );
+    } catch {
+      throw new ApiError('无法连接到服务，请确认后端已启动后重试', 0);
+    }
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      if (response.status === 401) unauthorizedHandler?.();
+      const body = (data ?? {}) as { error?: string; fields?: { field?: string } };
+      throw new ApiError(
+        body.error || `识别失败（${response.status}）`,
+        response.status,
+        body.fields?.field,
+      );
+    }
+    return data as ImportPreviewResponse;
+  },
+
+  commitImport: (
+    setId: number,
+    rows: ImportCommitRow[],
+    overwrite: boolean,
+  ): Promise<ImportCommitResponse> =>
+    request<ImportCommitResponse>(
+      '/api/import/commit',
+      jsonOptions('POST', { setId, rows, overwrite }),
+    ),
 
   adminListBackups: () => request<{ backups: BackupInfo[] }>('/api/admin/backups'),
 

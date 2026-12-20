@@ -245,6 +245,20 @@ function createSessionsTable() {
   `);
 }
 
+function createApiTokensTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS api_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      prefix TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL,
+      last_used_at TEXT
+    );
+  `);
+}
+
 function createSetsTable() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS sets (
@@ -462,6 +476,9 @@ function applyTargetSchema() {
   createSessionsTable();
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);');
   db.exec('CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);');
+
+  createApiTokensTable();
+  db.exec('CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id, id DESC);');
 
   createSetsTable();
   if (!tableColumns('sets').includes('user_id')) {
@@ -1071,6 +1088,53 @@ function applyOperation(op, mode, userId) {
       ids.forEach((id, index) => {
         stmt.updateSetSortOrder.run(index + 1, id, userId);
       });
+      break;
+    }
+    case 'slot.import': {
+      if (!setExists()) fail('所属存储集已不存在');
+      if (!before || !after || !Array.isArray(before.slots) || !Array.isArray(after.slots)) {
+        fail('导入数据不完整');
+      }
+      const expectedSlots = mode === 'undo' ? after.slots : before.slots;
+      const targetSlots = mode === 'undo' ? before.slots : after.slots;
+      if (expectedSlots.length !== targetSlots.length) fail('导入数据不完整');
+      for (const item of expectedSlots) {
+        if (!item || !Number.isInteger(item.position)) fail('导入数据不完整');
+        const existing = stmt.getSlotRow.get(setId, item.position);
+        if (item.snapshot) {
+          if (!slotMatchesSnapshot(existing, item.snapshot)) {
+            throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+          }
+        } else if (existing) {
+          throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+        }
+      }
+      for (const item of targetSlots) {
+        const existing = stmt.getSlotRow.get(setId, item.position);
+        if (!item.snapshot) {
+          if (existing) stmt.deleteSlot.run(setId, item.position);
+          continue;
+        }
+        if (existing) {
+          stmt.updateSlot.run(
+            item.snapshot.category,
+            item.snapshot.name,
+            item.snapshot.value,
+            item.snapshot.package,
+            item.snapshot.voltage,
+            item.snapshot.tolerance,
+            item.snapshot.quantity,
+            item.snapshot.status,
+            item.snapshot.note,
+            item.snapshot.tags,
+            item.snapshot.updated_at,
+            setId,
+            item.position,
+          );
+        } else {
+          insertSlotSnapshot(setId, item.snapshot);
+        }
+      }
       break;
     }
     default:
@@ -2178,6 +2242,138 @@ export function moveSlot(setId, fromPosition, toPosition) {
       to: toPosition,
       slot: getSlot(setId, toPosition),
       history: getHistoryState(),
+    };
+  });
+}
+
+export function importSlots(setId, input) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const rows = input.rows;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new HttpError(400, '没有可导入的仓位数据');
+  }
+  if (rows.length > 500) {
+    throw new HttpError(400, '单次导入最多支持 500 条数据');
+  }
+  const overwrite = Boolean(input.overwrite);
+
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const seen = new Set();
+    const prepared = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const raw = rows[index];
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new HttpError(400, `第 ${index + 1} 行数据格式不正确`);
+      }
+      const position = Number(raw.position);
+      assertPosition(position);
+      if (seen.has(position)) {
+        throw new HttpError(400, `仓位 #${pad(position)} 在导入列表中重复`, {
+          field: 'position',
+        });
+      }
+      seen.add(position);
+      const payload = normalizePayload(raw);
+      prepared.push({ position, payload });
+    }
+
+    const now = new Date().toISOString();
+    const beforeSlots = [];
+    const afterSlots = [];
+    const skipped = [];
+    let overwritten = 0;
+
+    for (const item of prepared) {
+      const existing = stmt.getSlotRow.get(setId, item.position);
+      if (existing && !overwrite) {
+        skipped.push(item.position);
+        continue;
+      }
+      if (existing) overwritten += 1;
+      rememberFieldOptionsFor(userId, item.payload, now);
+      if (existing) {
+        stmt.updateSlot.run(
+          item.payload.category,
+          item.payload.name,
+          item.payload.value,
+          item.payload.package,
+          item.payload.voltage,
+          item.payload.tolerance,
+          item.payload.quantity,
+          item.payload.status,
+          item.payload.note,
+          JSON.stringify(item.payload.tags),
+          now,
+          setId,
+          item.position,
+        );
+      } else {
+        stmt.insertSlot.run(
+          setId,
+          item.position,
+          item.payload.category,
+          item.payload.name,
+          item.payload.value,
+          item.payload.package,
+          item.payload.voltage,
+          item.payload.tolerance,
+          item.payload.quantity,
+          item.payload.status,
+          item.payload.note,
+          JSON.stringify(item.payload.tags),
+          now,
+          now,
+        );
+      }
+      const afterRow = stmt.getSlotRow.get(setId, item.position);
+      beforeSlots.push({
+        position: item.position,
+        snapshot: existing ? snapshotSlotRow(existing) : null,
+      });
+      afterSlots.push({
+        position: item.position,
+        snapshot: afterRow ? snapshotSlotRow(afterRow) : null,
+      });
+    }
+
+    const imported = afterSlots.length;
+    if (imported > 0) {
+      const label =
+        `导入 ${imported} 条仓位` +
+        (skipped.length > 0 ? `（跳过 ${skipped.length} 个已有仓位）` : '');
+      recordOperation({
+        kind: 'slot.import',
+        label,
+        setId,
+        setName: set.name,
+        position: null,
+        before: { slots: beforeSlots },
+        after: { slots: afterSlots },
+        at: now,
+      });
+      logActivity(
+        setId,
+        set.name,
+        'import',
+        null,
+        `导入 ${imported} 条仓位` +
+          (skipped.length > 0 ? `，跳过 ${skipped.length} 个已有仓位` : ''),
+        now,
+      );
+    }
+
+    return {
+      imported,
+      skipped: skipped.length,
+      skippedPositions: skipped,
+      overwritten,
+      activeSetId: setId,
+      ...getBootstrapData(),
     };
   });
 }

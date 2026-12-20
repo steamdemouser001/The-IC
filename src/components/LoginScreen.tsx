@@ -9,8 +9,9 @@ interface LoginScreenProps {
   notice?: string | null;
 }
 
+type AuthMode = 'login' | 'register';
 type ShowcaseStatus = 'ok' | 'low' | 'out' | 'reserved' | 'empty';
-type FieldKey = 'username' | 'password';
+type FieldKey = 'username' | 'displayName' | 'password' | 'confirmPassword';
 
 const SHOWCASE_CHAR_TO_STATUS: Record<string, ShowcaseStatus> = {
   o: 'ok',
@@ -45,17 +46,42 @@ const SHOWCASE_LEGEND: Array<{ status: ShowcaseStatus; label: string }> = [
 ];
 
 export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
+  const [mode, setMode] = useState<AuthMode>('login');
   const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorField, setErrorField] = useState<FieldKey | null>(null);
   const usernameRef = useRef<HTMLInputElement | null>(null);
+  const displayNameRef = useRef<HTMLInputElement | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
+  const confirmRef = useRef<HTMLInputElement | null>(null);
+
+  const isRegister = mode === 'register';
 
   const clearError = () => {
     if (error) setError(null);
     if (errorField) setErrorField(null);
+  };
+
+  const fail = (message: string, field: FieldKey | null) => {
+    setError(message);
+    setErrorField(field);
+    if (field === 'username') usernameRef.current?.focus();
+    else if (field === 'displayName') displayNameRef.current?.focus();
+    else if (field === 'password') passwordRef.current?.focus();
+    else if (field === 'confirmPassword') confirmRef.current?.focus();
+  };
+
+  const switchMode = (next: AuthMode) => {
+    if (submitting || next === mode) return;
+    setMode(next);
+    setError(null);
+    setErrorField(null);
+    setPassword('');
+    setConfirmPassword('');
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -64,34 +90,52 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
 
     const trimmedUsername = username.trim();
     if (!trimmedUsername) {
-      setError('请输入用户名');
-      setErrorField('username');
-      usernameRef.current?.focus();
+      fail('请输入用户名', 'username');
+      return;
+    }
+    if (isRegister && trimmedUsername.length < 3) {
+      fail('用户名需为 3–24 个字符', 'username');
       return;
     }
     if (!password) {
-      setError('请输入密码');
-      setErrorField('password');
-      passwordRef.current?.focus();
+      fail(isRegister ? '请设置密码' : '请输入密码', 'password');
       return;
+    }
+    if (isRegister) {
+      if (password.length < 8) {
+        fail('密码长度需为 8–128 个字符', 'password');
+        return;
+      }
+      if (!confirmPassword) {
+        fail('请再次输入密码', 'confirmPassword');
+        return;
+      }
+      if (confirmPassword !== password) {
+        fail('两次输入的密码不一致', 'confirmPassword');
+        return;
+      }
     }
 
     setSubmitting(true);
     setError(null);
     setErrorField(null);
     try {
-      const { user } = await api.login(trimmedUsername, password);
+      const { user } = isRegister
+        ? await api.register(trimmedUsername, password, displayName.trim() || undefined)
+        : await api.login(trimmedUsername, password);
       onLogin(user);
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : '登录失败，请稍后重试';
+      const message =
+        caught instanceof Error
+          ? caught.message
+          : isRegister
+            ? '注册失败，请稍后重试'
+            : '登录失败，请稍后重试';
       const field = caught instanceof ApiError ? caught.field : undefined;
-      setError(message);
-      if (field === 'username' || field === 'password') {
-        setErrorField(field);
-        if (field === 'username') usernameRef.current?.focus();
-        else passwordRef.current?.focus();
+      if (field === 'username' || field === 'displayName' || field === 'password') {
+        fail(message, field);
       } else {
-        setErrorField(null);
+        fail(message, null);
       }
       setSubmitting(false);
     }
@@ -142,10 +186,37 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
           </header>
 
           <div className="login-form-wrap">
+            <div className="login-tabs" role="tablist" aria-label="登录或注册">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isRegister}
+                className={`login-tab${!isRegister ? ' is-active' : ''}`}
+                onClick={() => switchMode('login')}
+                disabled={submitting}
+              >
+                登录
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isRegister}
+                className={`login-tab${isRegister ? ' is-active' : ''}`}
+                onClick={() => switchMode('register')}
+                disabled={submitting}
+              >
+                注册
+              </button>
+            </div>
+
             <div className="login-heading">
-              <h1 className="login-title">登录到你的仓位库</h1>
+              <h1 className="login-title">
+                {isRegister ? '创建你的仓位库账号' : '登录到你的仓位库'}
+              </h1>
               <p className="login-lead">
-                使用管理员为你创建的账号登录，继续管理属于你的 10 × 10 元器件仓位。
+                {isRegister
+                  ? '注册后自动登录，并获得一个独立的 10 × 10 仓位库，数据与其他账号完全隔离。'
+                  : '使用已注册的账号登录，继续管理属于你的 10 × 10 元器件仓位。'}
               </p>
             </div>
 
@@ -181,7 +252,7 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
-                    placeholder="请输入用户名"
+                    placeholder={isRegister ? '3–24 位字母、数字、点、下划线或短横线' : '请输入用户名'}
                     disabled={submitting}
                     aria-invalid={errorField === 'username' ? true : undefined}
                     aria-describedby={errorField === 'username' && error ? 'login-error' : undefined}
@@ -192,6 +263,35 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
                   />
                 </div>
               </div>
+
+              {isRegister && (
+                <div className="login-field">
+                  <label className="login-field-label" htmlFor="login-display-name">
+                    显示名称 <span className="login-field-optional">选填</span>
+                  </label>
+                  <div className="login-input-wrap">
+                    <UserIcon size={15} className="login-input-icon" />
+                    <input
+                      ref={displayNameRef}
+                      id="login-display-name"
+                      className={`input login-input${
+                        errorField === 'displayName' ? ' has-error' : ''
+                      }`}
+                      type="text"
+                      value={displayName}
+                      autoComplete="nickname"
+                      maxLength={32}
+                      placeholder="例如：实验室主理人（默认使用用户名）"
+                      disabled={submitting}
+                      aria-invalid={errorField === 'displayName' ? true : undefined}
+                      onChange={(event) => {
+                        setDisplayName(event.target.value);
+                        clearError();
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="login-field">
                 <label className="login-field-label" htmlFor="login-password">
@@ -205,8 +305,8 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
                     className={`input login-input${errorField === 'password' ? ' has-error' : ''}`}
                     type="password"
                     value={password}
-                    autoComplete="current-password"
-                    placeholder="请输入密码"
+                    autoComplete={isRegister ? 'new-password' : 'current-password'}
+                    placeholder={isRegister ? '请设置密码（至少 8 位）' : '请输入密码'}
                     disabled={submitting}
                     aria-invalid={errorField === 'password' ? true : undefined}
                     aria-describedby={errorField === 'password' && error ? 'login-error' : undefined}
@@ -218,6 +318,37 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
                 </div>
               </div>
 
+              {isRegister && (
+                <div className="login-field">
+                  <label className="login-field-label" htmlFor="login-confirm">
+                    确认密码
+                  </label>
+                  <div className="login-input-wrap">
+                    <LockIcon size={15} className="login-input-icon" />
+                    <input
+                      ref={confirmRef}
+                      id="login-confirm"
+                      className={`input login-input${
+                        errorField === 'confirmPassword' ? ' has-error' : ''
+                      }`}
+                      type="password"
+                      value={confirmPassword}
+                      autoComplete="new-password"
+                      placeholder="请再次输入密码"
+                      disabled={submitting}
+                      aria-invalid={errorField === 'confirmPassword' ? true : undefined}
+                      aria-describedby={
+                        errorField === 'confirmPassword' && error ? 'login-error' : undefined
+                      }
+                      onChange={(event) => {
+                        setConfirmPassword(event.target.value);
+                        clearError();
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               <button
                 type="submit"
                 className="btn btn-primary btn-block login-submit"
@@ -226,8 +357,10 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
                 {submitting ? (
                   <>
                     <span className="spinner" aria-hidden="true" />
-                    正在登录…
+                    {isRegister ? '正在注册…' : '正在登录…'}
                   </>
+                ) : isRegister ? (
+                  '注册并登录'
                 ) : (
                   '登录'
                 )}
@@ -235,7 +368,13 @@ export function LoginScreen({ onLogin, notice }: LoginScreenProps) {
             </form>
           </div>
 
-          <p className="login-foot">账号由管理员创建和管理 · 登录状态将保持 7 天</p>
+          <p className="login-foot">
+            账号数据彼此独立 · 登录状态将保持 7 天
+            <br />
+            <a className="login-foot-link" href="/wiki?doc=import" target="_blank" rel="noreferrer">
+              查看 Wiki 文档（API / 导入说明）
+            </a>
+          </p>
         </section>
       </div>
     </div>

@@ -979,4 +979,465 @@ test('THE IC 多用户 API', { timeout: 180000 }, async (t) => {
     assert.equal(limited.status, 429);
     assert.equal(limited.data.error, '登录尝试过于频繁，请稍后再试');
   });
+
+  await t.test('11. 自助注册', async () => {
+    const invalidName = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: 'ab', password: 'DavePass123!' },
+    });
+    assert.equal(invalidName.status, 400);
+    assert.equal(invalidName.data.fields?.field, 'username');
+
+    const shortPassword = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: 'dave', password: 'short' },
+    });
+    assert.equal(shortPassword.status, 400);
+    assert.equal(shortPassword.data.fields?.field, 'password');
+
+    const duplicate = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: 'ADMIN', password: 'DavePass123!' },
+    });
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.data.error, '用户名已被占用');
+
+    const registered = await api('/api/auth/register', {
+      method: 'POST',
+      body: { username: 'dave', password: 'DavePass123!', displayName: 'Dave' },
+    });
+    assert.equal(registered.status, 201);
+    assert.equal(registered.data.user.username, 'dave');
+    assert.equal(registered.data.user.displayName, 'Dave');
+    assert.equal(registered.data.user.role, 'user');
+    assert.equal(registered.data.user.disabled, false);
+    const cookie = extractSessionCookie(registered);
+    assert.ok(cookie.startsWith('the_ic_session='));
+    assert.ok(/HttpOnly/i.test(setCookieText(registered)));
+    ctx.daveCookie = cookie;
+    ctx.daveId = registered.data.user.id;
+
+    const me = await api('/api/auth/me', { cookie });
+    assert.equal(me.status, 200);
+    assert.equal(me.data.user.username, 'dave');
+
+    const bootstrap = await api('/api/bootstrap', { cookie });
+    assert.equal(bootstrap.status, 200);
+    assert.equal(bootstrap.data.sets.length, 2);
+    assert.equal(bootstrap.data.categories.length, 9);
+    assert.ok(bootstrap.data.sets.every((set) => set.occupied === 0));
+    ctx.daveSetId = bootstrap.data.sets[0].id;
+
+    const relogin = await login('dave', 'DavePass123!');
+    assert.equal(relogin.status, 200);
+    assert.equal(relogin.data.user.displayName, 'Dave');
+  });
+
+  await t.test('12. API Token 管理与外部 /api/v1 接口', async () => {
+    const unauth = await api('/api/auth/tokens');
+    assert.equal(unauth.status, 401);
+
+    const empty = await api('/api/auth/tokens', { cookie: ctx.daveCookie });
+    assert.equal(empty.status, 200);
+    assert.deepEqual(empty.data.tokens, []);
+
+    const missingName = await api('/api/auth/tokens', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { name: '   ' },
+    });
+    assert.equal(missingName.status, 400);
+    assert.equal(missingName.data.fields?.field, 'name');
+
+    const created = await api('/api/auth/tokens', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { name: '自动化脚本' },
+    });
+    assert.equal(created.status, 201);
+    assert.ok(created.data.token.startsWith('ic_'));
+    assert.equal(created.data.record.name, '自动化脚本');
+    assert.equal(created.data.record.prefix, created.data.token.slice(0, 11));
+    assert.equal(created.data.record.lastUsedAt, null);
+    const token = created.data.token;
+    const tokenId = created.data.record.id;
+    ctx.daveTokenId = tokenId;
+
+    const listed = await api('/api/auth/tokens', { cookie: ctx.daveCookie });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.tokens.length, 1);
+    assert.equal(listed.data.tokens[0].id, tokenId);
+    assert.ok(!('token' in listed.data.tokens[0]));
+    assert.ok(!('token_hash' in listed.data.tokens[0]));
+    assert.ok(!JSON.stringify(listed.data).includes(token));
+
+    const noToken = await api('/api/v1/me');
+    assert.equal(noToken.status, 401);
+    const badToken = await api('/api/v1/me', {
+      headers: { Authorization: 'Bearer ic_invalid_token' },
+    });
+    assert.equal(badToken.status, 401);
+
+    const v1Me = await api('/api/v1/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Me.status, 200);
+    assert.equal(v1Me.data.user.username, 'dave');
+
+    const v1Bootstrap = await api('/api/v1/bootstrap', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Bootstrap.status, 200);
+    assert.equal(v1Bootstrap.data.sets.length, 2);
+
+    const v1Sets = await api('/api/v1/sets', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Sets.status, 200);
+    assert.ok(v1Sets.data.sets.some((set) => set.id === ctx.daveSetId));
+
+    const v1CreateSlot = await api(`/api/v1/sets/${ctx.daveSetId}/slots/1`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: {
+        category: 'resistor',
+        name: '10kΩ',
+        package: '0603',
+        voltage: '16V',
+        tolerance: '±1%',
+        quantity: 2,
+        status: 'ok',
+        tags: ['API'],
+      },
+    });
+    assert.equal(v1CreateSlot.status, 201);
+    assert.equal(v1CreateSlot.data.slot.name, '10kΩ');
+    assert.equal(v1CreateSlot.data.history.canUndo, true);
+
+    const v1GetSlot = await api(`/api/v1/sets/${ctx.daveSetId}/slots/1`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1GetSlot.status, 200);
+    assert.equal(v1GetSlot.data.slot.quantity, 2);
+
+    const v1UpdateSlot = await api(`/api/v1/sets/${ctx.daveSetId}/slots/1`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${token}` },
+      body: {
+        category: 'resistor',
+        name: '10kΩ',
+        package: '0603',
+        voltage: '16V',
+        tolerance: '±1%',
+        quantity: 9,
+        status: 'low',
+        tags: ['API'],
+      },
+    });
+    assert.equal(v1UpdateSlot.status, 200);
+    assert.equal(v1UpdateSlot.data.slot.quantity, 9);
+    assert.equal(v1UpdateSlot.data.slot.status, 'low');
+
+    const v1Undo = await api('/api/v1/undo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Undo.status, 200);
+    assert.equal(v1Undo.data.action, 'undo');
+    assert.equal(
+      v1Undo.data.slotsBySet[String(ctx.daveSetId)].find((slot) => slot.position === 1)
+        .quantity,
+      2,
+    );
+    const v1Redo = await api('/api/v1/redo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Redo.status, 200);
+    assert.equal(
+      v1Redo.data.slotsBySet[String(ctx.daveSetId)].find((slot) => slot.position === 1)
+        .quantity,
+      9,
+    );
+
+    const v1CreateSet = await api('/api/v1/sets', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: { name: 'API 临时库', note: '脚本创建' },
+    });
+    assert.equal(v1CreateSet.status, 201);
+    assert.equal(v1CreateSet.data.set.name, 'API 临时库');
+    const v1SetId = v1CreateSet.data.set.id;
+    const v1DeleteSet = await api(`/api/v1/sets/${v1SetId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1DeleteSet.status, 200);
+    assert.equal(v1DeleteSet.data.removed.name, 'API 临时库');
+
+    const v1Categories = await api('/api/v1/categories', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Categories.status, 200);
+    assert.ok(v1Categories.data.categories.some((category) => category.key === 'resistor'));
+
+    const v1Unknown = await api('/api/v1/not-exist', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(v1Unknown.status, 404);
+
+    const adminToken = await api('/api/auth/tokens', {
+      method: 'POST',
+      cookie: ctx.adminCookie,
+      body: { name: '管理员临时令牌' },
+    });
+    assert.equal(adminToken.status, 201);
+    const crossRevoke = await api(`/api/auth/tokens/${adminToken.data.record.id}`, {
+      method: 'DELETE',
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(crossRevoke.status, 404);
+    const adminRevoke = await api(`/api/auth/tokens/${adminToken.data.record.id}`, {
+      method: 'DELETE',
+      cookie: ctx.adminCookie,
+    });
+    assert.equal(adminRevoke.status, 200);
+
+    const revoked = await api(`/api/auth/tokens/${tokenId}`, {
+      method: 'DELETE',
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.data.removed.name, '自动化脚本');
+    const afterRevoke = await api('/api/v1/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(afterRevoke.status, 401);
+    const revokeMissing = await api(`/api/auth/tokens/${tokenId}`, {
+      method: 'DELETE',
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(revokeMissing.status, 404);
+  });
+
+  await t.test('13. 导入预览、标红识别与批量提交/撤销', async () => {
+    const uploadPreview = async (filename, buffer, cookie = ctx.daveCookie) => {
+      const response = await fetch(
+        `${baseUrl}/api/import/preview?filename=${encodeURIComponent(filename)}`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: cookie,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: buffer,
+        },
+      );
+      const text = await response.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = text;
+      }
+      return { status: response.status, data };
+    };
+
+    const unauthPreview = await uploadPreview('test.csv', Buffer.from('a,b\n1,2\n'), '');
+    assert.equal(unauthPreview.status, 401);
+
+    const badExt = await uploadPreview('test.txt', Buffer.from('hello'));
+    assert.equal(badExt.status, 400);
+    assert.ok(badExt.data.error.includes('.xlsx'));
+
+    const mergedBuffer = fs.readFileSync(path.join(projectRoot, '合并表.xlsx'));
+    const merged = await uploadPreview('合并表.xlsx', mergedBuffer);
+    assert.equal(merged.status, 200);
+    assert.equal(merged.data.format, 'merged');
+    assert.equal(merged.data.rows.length, 44);
+    assert.equal(merged.data.rows.filter((row) => row.issues.length > 0).length, 0);
+    const byPosition = new Map(merged.data.rows.map((row) => [row.position, row]));
+    assert.equal(byPosition.get('1').category, 'resistor');
+    assert.equal(byPosition.get('1').name, '0Ω');
+    assert.equal(byPosition.get('1').package, '0603');
+    assert.equal(byPosition.get('1').voltage, '16V');
+    assert.equal(byPosition.get('1').tolerance, '±1%');
+    assert.equal(byPosition.get('27').name, '1µF');
+    assert.equal(byPosition.get('41').category, 'diode');
+    assert.equal(byPosition.get('41').name, '1N4148WS');
+    assert.equal(byPosition.get('41').package, 'SOD-323');
+    assert.equal(byPosition.get('47').category, 'ferrite');
+    assert.equal(byPosition.get('47').name, '600Ω 磁珠');
+    assert.equal(byPosition.get('49').category, 'ic');
+
+    const csv = [
+      '位置,类别,名称,参数/型号,封装,耐压,误差,数量,状态,标签,备注',
+      '2,电阻,1kΩ,精密薄膜,0603,16,0.01,5,在库,"常用;电源",首批导入',
+      '999,未知,,,0603,,,x,奇怪状态,,',
+      '3,电容,100nF,X7R,0805,16V,1%,0,缺货,,',
+    ].join('\n');
+    const preview = await uploadPreview('库存.csv', Buffer.from(csv, 'utf8'));
+    assert.equal(preview.status, 200);
+    assert.equal(preview.data.format, 'generic');
+    assert.equal(preview.data.rows.length, 3);
+    const row2 = preview.data.rows.find((row) => row.position === '2');
+    assert.equal(row2.category, 'resistor');
+    assert.equal(row2.package, '0603');
+    assert.equal(row2.voltage, '16V');
+    assert.equal(row2.tolerance, '±1%');
+    assert.equal(row2.quantity, '5');
+    assert.equal(row2.status, 'ok');
+    assert.equal(row2.tags, '常用, 电源');
+    assert.deepEqual(row2.issues, []);
+    const badRow = preview.data.rows.find((row) => row.position === '999');
+    assert.ok(badRow.issues.some((issue) => issue.includes('位置')));
+    assert.ok(badRow.issues.some((issue) => issue.includes('类别')));
+    assert.ok(badRow.issues.some((issue) => issue.includes('名称')));
+    assert.ok(badRow.issues.some((issue) => issue.includes('数量')));
+    assert.ok(badRow.issues.some((issue) => issue.includes('状态')));
+    const row3 = preview.data.rows.find((row) => row.position === '3');
+    assert.equal(row3.category, 'capacitor');
+    assert.equal(row3.name, '100nF');
+    assert.equal(row3.status, 'out');
+    assert.deepEqual(row3.issues, []);
+
+    const invalidCommit = await api('/api/import/commit', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: {
+        setId: ctx.daveSetId,
+        overwrite: false,
+        rows: [
+          {
+            position: 4,
+            category: 'not-a-category',
+            name: 'bad',
+            quantity: 1,
+            status: 'ok',
+          },
+        ],
+      },
+    });
+    assert.equal(invalidCommit.status, 400);
+
+    const duplicateCommit = await api('/api/import/commit', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: {
+        setId: ctx.daveSetId,
+        overwrite: false,
+        rows: [
+          { position: 4, category: 'resistor', name: '1Ω', quantity: 1, status: 'ok' },
+          { position: 4, category: 'resistor', name: '2Ω', quantity: 1, status: 'ok' },
+        ],
+      },
+    });
+    assert.equal(duplicateCommit.status, 400);
+
+    const commitRows = [
+      {
+        position: 2,
+        category: 'resistor',
+        name: '1kΩ',
+        value: '精密薄膜',
+        package: '0603',
+        voltage: '16V',
+        tolerance: '±1%',
+        quantity: 5,
+        status: 'ok',
+        note: '首批导入',
+        tags: ['常用', '电源'],
+      },
+      {
+        position: 3,
+        category: 'capacitor',
+        name: '100nF',
+        value: 'X7R',
+        package: '0805',
+        voltage: '16V',
+        tolerance: '±1%',
+        quantity: 0,
+        status: 'out',
+        note: '',
+        tags: [],
+      },
+    ];
+
+    const firstCommit = await api('/api/import/commit', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { setId: ctx.daveSetId, overwrite: false, rows: commitRows },
+    });
+    assert.equal(firstCommit.status, 200);
+    assert.equal(firstCommit.data.imported, 2);
+    assert.equal(firstCommit.data.skipped, 0);
+    assert.equal(firstCommit.data.overwritten, 0);
+    assert.equal(firstCommit.data.activeSetId, ctx.daveSetId);
+    assert.ok(firstCommit.data.history.canUndo);
+    assert.ok(firstCommit.data.history.undoLabel.includes('导入'));
+    const slotsAfterFirst = firstCommit.data.slotsBySet[String(ctx.daveSetId)];
+    assert.equal(slotsAfterFirst.find((slot) => slot.position === 2).name, '1kΩ');
+    assert.equal(slotsAfterFirst.find((slot) => slot.position === 2).quantity, 5);
+    assert.equal(slotsAfterFirst.find((slot) => slot.position === 3).name, '100nF');
+
+    const skipCommit = await api('/api/import/commit', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { setId: ctx.daveSetId, overwrite: false, rows: commitRows },
+    });
+    assert.equal(skipCommit.status, 200);
+    assert.equal(skipCommit.data.imported, 0);
+    assert.equal(skipCommit.data.skipped, 2);
+    assert.deepEqual(skipCommit.data.skippedPositions.sort(), [2, 3]);
+
+    const overwriteRows = commitRows.map((row) =>
+      row.position === 2 ? { ...row, quantity: 7 } : row,
+    );
+    const overwriteCommit = await api('/api/import/commit', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { setId: ctx.daveSetId, overwrite: true, rows: overwriteRows },
+    });
+    assert.equal(overwriteCommit.status, 200);
+    assert.equal(overwriteCommit.data.imported, 2);
+    assert.equal(overwriteCommit.data.skipped, 0);
+    assert.equal(overwriteCommit.data.overwritten, 2);
+    assert.equal(
+      overwriteCommit.data.slotsBySet[String(ctx.daveSetId)].find(
+        (slot) => slot.position === 2,
+      ).quantity,
+      7,
+    );
+
+    const undoOverwrite = await api('/api/undo', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(undoOverwrite.status, 200);
+    assert.equal(undoOverwrite.data.kind, 'slot.import');
+    assert.equal(
+      undoOverwrite.data.slotsBySet[String(ctx.daveSetId)].find(
+        (slot) => slot.position === 2,
+      ).quantity,
+      5,
+    );
+    const redoOverwrite = await api('/api/redo', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(redoOverwrite.status, 200);
+    assert.equal(
+      redoOverwrite.data.slotsBySet[String(ctx.daveSetId)].find(
+        (slot) => slot.position === 2,
+      ).quantity,
+      7,
+    );
+
+    const activity = await api(`/api/sets/${ctx.daveSetId}/activity?limit=20`, {
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(activity.status, 200);
+    assert.ok(activity.data.activity.some((item) => item.action === 'import'));
+  });
+
 });

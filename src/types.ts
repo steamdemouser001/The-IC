@@ -191,3 +191,67 @@ export interface AdminUpdateUserPayload {
   disabled?: boolean;
   password?: string;
 }
+
+
+/* ----------------------------- API Token ----------------------------- */
+
+export interface ApiToken {
+  id: number;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface ApiTokenCreated {
+  token: string;
+  record: ApiToken;
+}
+
+/* ------------------------------- 导入 ------------------------------- */
+
+export type ImportFormat = 'merged' | 'generic' | 'mixed' | 'unknown';
+
+export interface ImportSheetSummary {
+  name: string;
+  type: string;
+  rows: number;
+}
+
+export interface ImportPreviewRow {
+  key: string;
+  sourceSheet: string;
+  sourceRow: number;
+  position: string;
+  category: string;
+  name: string;
+  value: string;
+  package: string;
+  voltage: string;
+  tolerance: string;
+  quantity: string;
+  status: string;
+  tags: string;
+  note: string;
+  issues: string[];
+}
+
+export interface ImportPreviewResponse {
+  fileName: string;
+  format: ImportFormat;
+  sheets: ImportSheetSummary[];
+  rows: ImportPreviewRow[];
+  fieldOptions: FieldOptions;
+}
+
+export interface ImportCommitRow extends SlotPayload {
+  position: number;
+}
+
+export interface ImportCommitResponse extends BootstrapData {
+  imported: number;
+  skipped: number;
+  skippedPositions: number[];
+  overwritten: number;
+  activeSetId: number | null;
+}

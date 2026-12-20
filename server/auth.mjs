@@ -169,6 +169,8 @@ export function cleanupExpiredSessions(nowIso = new Date().toISOString()) {
 /* -------------------------------- 登录限流 -------------------------------- */
 
 const loginFailures = new Map();
+const registerAttempts = new Map();
+const REGISTER_MAX_ATTEMPTS = 10;
 
 export function cleanupLoginFailures(now = Date.now()) {
   for (const [key, times] of loginFailures) {
@@ -176,6 +178,35 @@ export function cleanupLoginFailures(now = Date.now()) {
     if (fresh.length === 0) loginFailures.delete(key);
     else loginFailures.set(key, fresh);
   }
+}
+
+export function cleanupRegisterAttempts(now = Date.now()) {
+  for (const [key, times] of registerAttempts) {
+    const fresh = times.filter((time) => now - time < LOGIN_WINDOW_MS);
+    if (fresh.length === 0) registerAttempts.delete(key);
+    else registerAttempts.set(key, fresh);
+  }
+}
+
+function registerLimitKey(req) {
+  return clientIp(req);
+}
+
+function isRegisterRateLimited(key, now = Date.now()) {
+  const times = (registerAttempts.get(key) ?? []).filter(
+    (time) => now - time < LOGIN_WINDOW_MS,
+  );
+  if (times.length === 0) registerAttempts.delete(key);
+  else registerAttempts.set(key, times);
+  return times.length >= REGISTER_MAX_ATTEMPTS;
+}
+
+function recordRegisterAttempt(key, now = Date.now()) {
+  const times = (registerAttempts.get(key) ?? []).filter(
+    (time) => now - time < LOGIN_WINDOW_MS,
+  );
+  times.push(now);
+  registerAttempts.set(key, times);
 }
 
 function loginLimitKey(req, username) {
@@ -271,6 +302,31 @@ const stmt = {
   deleteSetsByUser: db.prepare('DELETE FROM sets WHERE user_id = ?'),
   nullActivityUser: db.prepare('UPDATE activity SET user_id = NULL WHERE user_id = ?'),
 };
+
+const apiTokenStmt = {
+  countByUser: db.prepare('SELECT COUNT(*) AS count FROM api_tokens WHERE user_id = ?'),
+  listByUser: db.prepare(
+    'SELECT * FROM api_tokens WHERE user_id = ? ORDER BY id DESC',
+  ),
+  insert: db.prepare(`
+    INSERT INTO api_tokens (user_id, name, prefix, token_hash, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, NULL)
+  `),
+  getByHash: db.prepare('SELECT * FROM api_tokens WHERE token_hash = ?'),
+  getById: db.prepare('SELECT * FROM api_tokens WHERE id = ?'),
+  touch: db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?'),
+  deleteById: db.prepare('DELETE FROM api_tokens WHERE id = ? AND user_id = ?'),
+};
+
+function toApiToken(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    prefix: row.prefix,
+    createdAt: row.created_at,
+    lastUsedAt: row.last_used_at ?? null,
+  };
+}
 
 function toAuthUser(row) {
   return {
@@ -389,6 +445,153 @@ function createSession(userId, req) {
     clientUserAgent(req),
   );
   return { token, maxAgeSeconds: days * 24 * 60 * 60 };
+}
+
+export function registerUser(req, body) {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  cleanupLoginFailures();
+  cleanupRegisterAttempts();
+  const key = registerLimitKey(req);
+  if (isRegisterRateLimited(key)) {
+    throw new HttpError(429, '注册过于频繁，请稍后再试');
+  }
+  recordRegisterAttempt(key);
+
+  const username = normalizeUsername(body.username);
+  const password = validatePassword(body.password);
+  let displayName = normalizeDisplayName(body.displayName, username);
+  if (!displayName) displayName = username;
+
+  if (stmt.getUserByUsername.get(username)) {
+    throw new HttpError(409, '用户名已被占用', { field: 'username' });
+  }
+
+  const nowIso = new Date().toISOString();
+  const passwordHash = hashPassword(password);
+  let userId;
+  try {
+    const result = stmt.insertUser.run(
+      username,
+      displayName,
+      passwordHash,
+      'user',
+      nowIso,
+      nowIso,
+    );
+    userId = Number(result.lastInsertRowid);
+  } catch (error) {
+    if (String(error?.message ?? '').includes('UNIQUE')) {
+      throw new HttpError(409, '用户名已被占用', { field: 'username' });
+    }
+    throw error;
+  }
+
+  try {
+    provisionUserInventory(userId);
+  } catch (error) {
+    try {
+      stmt.deleteUserById.run(userId);
+    } catch {
+      /* ignore cleanup failure */
+    }
+    throw error;
+  }
+
+  stmt.updateLastLogin.run(nowIso, userId);
+  const session = createSession(userId, req);
+  const row = stmt.getUserById.get(userId);
+  return {
+    user: toAuthUser(row),
+    token: session.token,
+    maxAgeSeconds: session.maxAgeSeconds,
+  };
+}
+
+/* ------------------------------- API Token ------------------------------- */
+
+export function listApiTokens(req) {
+  if (!req.user) throw new HttpError(401, '请先登录');
+  return apiTokenStmt.listByUser.all(req.user.id).map(toApiToken);
+}
+
+export function createApiToken(req, body) {
+  if (!req.user) throw new HttpError(401, '请先登录');
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name) {
+    throw new HttpError(400, '请填写 Token 名称', { field: 'name' });
+  }
+  if (name.length > 40) {
+    throw new HttpError(400, 'Token 名称不能超过 40 个字符', { field: 'name' });
+  }
+  const count = Number(apiTokenStmt.countByUser.get(req.user.id).count ?? 0);
+  if (count >= 20) {
+    throw new HttpError(400, '每个账号最多保留 20 个 API Token，请先吊销不用的 Token');
+  }
+
+  const rawToken = `ic_${crypto.randomBytes(32).toString('base64url')}`;
+  const prefix = rawToken.slice(0, 11);
+  const nowIso = new Date().toISOString();
+  const result = apiTokenStmt.insert.run(
+    req.user.id,
+    name,
+    prefix,
+    hashToken(rawToken),
+    nowIso,
+  );
+  const row = apiTokenStmt.getById.get(Number(result.lastInsertRowid));
+  return { token: rawToken, record: toApiToken(row) };
+}
+
+export function revokeApiToken(req, tokenId) {
+  if (!req.user) throw new HttpError(401, '请先登录');
+  const row = apiTokenStmt.getById.get(tokenId);
+  if (!row || row.user_id !== req.user.id) {
+    throw new HttpError(404, 'API Token 不存在');
+  }
+  apiTokenStmt.deleteById.run(tokenId, req.user.id);
+  return { id: row.id, name: row.name, ok: true };
+}
+
+function readBearerToken(req) {
+  const header = req.headers?.authorization;
+  if (typeof header !== 'string') return '';
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+  return match ? match[1].trim() : '';
+}
+
+export function requireApiToken(req, res, next) {
+  const token = readBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: '缺少 API Token' });
+    return;
+  }
+  const row = apiTokenStmt.getByHash.get(hashToken(token));
+  if (!row) {
+    res.status(401).json({ error: 'API Token 无效或已失效' });
+    return;
+  }
+  const userRow = stmt.getUserById.get(row.user_id);
+  if (!userRow || Number(userRow.disabled) === 1) {
+    res.status(401).json({ error: 'API Token 无效或已失效' });
+    return;
+  }
+  const now = Date.now();
+  const lastUsed = Date.parse(row.last_used_at ?? '');
+  if (!Number.isFinite(lastUsed) || now - lastUsed > 60_000) {
+    try {
+      apiTokenStmt.touch.run(new Date(now).toISOString(), row.id);
+    } catch {
+      /* ignore touch failure */
+    }
+  }
+  req.user = toAuthUser(userRow);
+  req.apiTokenId = row.id;
+  runWithActor({ id: req.user.id, username: req.user.username }, () => next());
 }
 
 export function loginWithPassword(req, body) {

@@ -7,8 +7,8 @@ import type {
   BootstrapData,
   CategoryDef,
   FieldOptions,
-  HistoryActionResponse,
   HistoryState,
+  ImportCommitResponse,
   InventoryStats,
   OptionField,
   SearchCommitTarget,
@@ -32,10 +32,12 @@ import {
   suggestSetName,
 } from './lib/format';
 import { AdminPanelModal } from './components/AdminPanelModal';
+import { ApiTokenModal } from './components/ApiTokenModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { EditSlotModal } from './components/EditSlotModal';
 import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
+import { ImportModal } from './components/ImportModal';
 import { Inspector } from './components/Inspector';
 import { LoginScreen } from './components/LoginScreen';
 import { MoveSlotModal } from './components/MoveSlotModal';
@@ -45,13 +47,18 @@ import { SetDialog } from './components/SetDialog';
 import { SetSwitcher } from './components/SetSwitcher';
 import { Toast } from './components/Toast';
 import { UserMenu } from './components/UserMenu';
+import { WikiPage } from './components/WikiPage';
 import {
+  BookIcon,
   BrandMark,
+  GithubIcon,
   PanelIcon,
   PlusIcon,
   RedoIcon,
   UndoIcon,
+  UploadIcon,
 } from './components/Icons';
+import { GITHUB_REPO_URL, WIKI_URL } from './lib/links';
 
 const ACTIVE_SET_KEY = 'the-ic.activeSetId';
 const EMPTY_SLOTS: Slot[] = [];
@@ -105,6 +112,12 @@ function sortSets(list: StorageSet[]): StorageSet[] {
   return [...list].sort((a, b) => a.order - b.order || a.id - b.id);
 }
 
+function isWikiPath(): boolean {
+  return (
+    typeof window !== 'undefined' && /^\/wiki\/?$/i.test(window.location.pathname)
+  );
+}
+
 function LoadingScreen({ label = '正在载入存储集与仓位数据…' }: { label?: string }) {
   return (
     <div className="state-screen" role="status">
@@ -129,12 +142,14 @@ function ErrorScreen({ message, onRetry }: { message: string; onRetry: () => voi
   );
 }
 
-export default function App() {
+function InventoryApp() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const [sets, setSets] = useState<StorageSet[]>([]);
   const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
@@ -280,6 +295,8 @@ export default function App() {
     setSetDialogError(null);
     setAdminOpen(false);
     setChangePasswordOpen(false);
+    setTokenOpen(false);
+    setImportOpen(false);
     setToast(null);
   }, []);
 
@@ -911,45 +928,61 @@ export default function App() {
 
   /* ----------------------------- 操作回撤 ----------------------------- */
 
-  const applyRestoredState = useCallback((payload: HistoryActionResponse) => {
-    const normalized = normalizeSlotsBySet(payload.slotsBySet);
-    const sorted = sortSets(payload.sets);
-    if (sorted.length === 0) return;
+  const applyRestoredState = useCallback(
+    (payload: BootstrapData & { activeSetId: number | null }) => {
+      const normalized = normalizeSlotsBySet(payload.slotsBySet);
+      const sorted = sortSets(payload.sets);
+      if (sorted.length === 0) return;
 
-    const previousSetId = currentSetIdRef.current;
-    const preferredSetId = payload.activeSetId;
-    const targetSet =
-      (preferredSetId !== null
-        ? sorted.find((set) => set.id === preferredSetId)
-        : undefined) ??
-      (previousSetId !== null ? sorted.find((set) => set.id === previousSetId) : undefined) ??
-      sorted[0];
-    const setChanged = targetSet.id !== previousSetId;
+      const previousSetId = currentSetIdRef.current;
+      const preferredSetId = payload.activeSetId;
+      const targetSet =
+        (preferredSetId !== null
+          ? sorted.find((set) => set.id === preferredSetId)
+          : undefined) ??
+        (previousSetId !== null
+          ? sorted.find((set) => set.id === previousSetId)
+          : undefined) ??
+        sorted[0];
+      const setChanged = targetSet.id !== previousSetId;
 
-    setsRef.current = sorted;
-    currentSetIdRef.current = targetSet.id;
-    setSets(sorted);
-    setSlotsBySet(normalized);
-    if (payload.categories) setCategories(normalizeCategories(payload.categories));
-    setHistory(payload.history ?? EMPTY_HISTORY);
-    setCurrentSetId(targetSet.id);
-    setEditModal(null);
-    setMoveModal(null);
-    setFormError(null);
-    setPreviewPos(null);
-    if (setChanged) {
-      setSelectedPos(null);
-      setStatusFilter('all');
-      setActivity([]);
-      canvasRef.current?.fit(false);
-    }
-    try {
-      window.localStorage.setItem(ACTIVE_SET_KEY, String(targetSet.id));
-    } catch {
-      /* ignore */
-    }
-    setActivityVersion((value) => value + 1);
-  }, []);
+      setsRef.current = sorted;
+      currentSetIdRef.current = targetSet.id;
+      setSets(sorted);
+      setSlotsBySet(normalized);
+      if (payload.categories) setCategories(normalizeCategories(payload.categories));
+      if (payload.fieldOptions) {
+        setFieldOptions(normalizeFieldOptions(payload.fieldOptions));
+      }
+      setHistory(payload.history ?? EMPTY_HISTORY);
+      setCurrentSetId(targetSet.id);
+      setEditModal(null);
+      setMoveModal(null);
+      setFormError(null);
+      setPreviewPos(null);
+      if (setChanged) {
+        setSelectedPos(null);
+        setStatusFilter('all');
+        setActivity([]);
+        canvasRef.current?.fit(false);
+      }
+      try {
+        window.localStorage.setItem(ACTIVE_SET_KEY, String(targetSet.id));
+      } catch {
+        /* ignore */
+      }
+      setActivityVersion((value) => value + 1);
+    },
+    [],
+  );
+
+  const handleImported = useCallback(
+    (payload: ImportCommitResponse) => {
+      applyRestoredState(payload);
+      setImportOpen(false);
+    },
+    [applyRestoredState],
+  );
 
   const runHistory = useCallback(
     async (action: 'undo' | 'redo') => {
@@ -963,6 +996,8 @@ export default function App() {
         categoryManagerOpen ||
         adminOpen ||
         changePasswordOpen ||
+        tokenOpen ||
+        importOpen ||
         loading ||
         loadError
       ) {
@@ -994,6 +1029,8 @@ export default function App() {
       categoryManagerOpen,
       adminOpen,
       changePasswordOpen,
+      tokenOpen,
+      importOpen,
       loading,
       loadError,
       history.canUndo,
@@ -1066,6 +1103,8 @@ export default function App() {
         categoryManagerOpen ||
         adminOpen ||
         changePasswordOpen ||
+        tokenOpen ||
+        importOpen ||
         loading ||
         loadError
       ) {
@@ -1092,7 +1131,22 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, adminOpen, changePasswordOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
+  }, [
+    quickAdd,
+    editModal,
+    moveModal,
+    setDialog,
+    categoryManagerOpen,
+    adminOpen,
+    changePasswordOpen,
+    tokenOpen,
+    importOpen,
+    loading,
+    loadError,
+    stats.empty,
+    openQuickAdd,
+    showToast,
+  ]);
 
   useEffect(() => {
     if (!(typeof window !== 'undefined')) return;
@@ -1116,6 +1170,8 @@ export default function App() {
         categoryManagerOpen ||
         adminOpen ||
         changePasswordOpen ||
+        tokenOpen ||
+        importOpen ||
         loading ||
         loadError ||
         submitting ||
@@ -1146,6 +1202,8 @@ export default function App() {
     categoryManagerOpen,
     adminOpen,
     changePasswordOpen,
+    tokenOpen,
+    importOpen,
     loading,
     loadError,
     submitting,
@@ -1178,7 +1236,9 @@ export default function App() {
     setDialog !== null ||
     categoryManagerOpen ||
     adminOpen ||
-    changePasswordOpen;
+    changePasswordOpen ||
+    tokenOpen ||
+    importOpen;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
 
@@ -1234,7 +1294,9 @@ export default function App() {
               setDialog !== null ||
               categoryManagerOpen ||
               adminOpen ||
-              changePasswordOpen
+              changePasswordOpen ||
+              tokenOpen ||
+              importOpen
             }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
@@ -1300,6 +1362,38 @@ export default function App() {
           </button>
           <button
             type="button"
+            className="btn btn-ghost header-import-btn"
+            onClick={() => setImportOpen(true)}
+            disabled={loading || Boolean(loadError) || !currentSet}
+            aria-label="导入元器件数据"
+            title="从 .xlsx / .csv 导入仓位数据"
+          >
+            <UploadIcon size={15} />
+            <span className="header-import-label">导入</span>
+          </button>
+          <a
+            className="btn btn-ghost header-wiki-btn"
+            href={WIKI_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="打开 Wiki 使用文档"
+            title="使用文档 Wiki"
+          >
+            <BookIcon size={15} />
+            <span className="header-wiki-label">Wiki</span>
+          </a>
+          <a
+            className="icon-btn header-icon-btn"
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            aria-label="跳转到 GitHub 仓库"
+            title="GitHub 仓库"
+          >
+            <GithubIcon size={17} />
+          </a>
+          <button
+            type="button"
             className="btn btn-ghost icon-btn header-panel-toggle"
             onClick={togglePanel}
             aria-label="打开或关闭仓位面板"
@@ -1311,6 +1405,7 @@ export default function App() {
           <UserMenu
             user={user}
             onChangePassword={() => setChangePasswordOpen(true)}
+            onOpenTokens={() => setTokenOpen(true)}
             onOpenAdmin={() => setAdminOpen(true)}
             onLogout={() => void handleLogout()}
           />
@@ -1368,7 +1463,9 @@ export default function App() {
                 setDialog !== null ||
                 categoryManagerOpen ||
                 adminOpen ||
-                changePasswordOpen
+                changePasswordOpen ||
+                tokenOpen ||
+                importOpen
               }
               busy={switching}
               onSelect={handleCanvasSelect}
@@ -1451,6 +1548,22 @@ export default function App() {
         />
       )}
 
+      {importOpen && currentSet && (
+        <ImportModal
+          setId={currentSet.id}
+          setName={currentSet.name}
+          currentSlots={currentSlots}
+          categories={categories}
+          onClose={() => setImportOpen(false)}
+          onImported={handleImported}
+          onToast={showToast}
+        />
+      )}
+
+      {tokenOpen && (
+        <ApiTokenModal onClose={() => setTokenOpen(false)} onToast={showToast} />
+      )}
+
       {adminOpen && user.role === 'admin' && (
         <AdminPanelModal
           currentUser={user}
@@ -1469,4 +1582,9 @@ export default function App() {
       {toast && <Toast toast={toast} onDismiss={dismissToast} />}
     </div>
   );
+}
+
+export default function App() {
+  if (isWikiPath()) return <WikiPage />;
+  return <InventoryApp />;
 }

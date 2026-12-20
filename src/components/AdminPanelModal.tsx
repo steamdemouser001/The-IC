@@ -66,6 +66,7 @@ const ACTION_LABELS: Record<string, string> = {
   'category-create': '新增类型',
   'category-update': '编辑类型',
   'category-delete': '删除类型',
+  import: '导入',
   undo: '撤销',
   redo: '重做',
   backup: '备份',
@@ -100,6 +101,7 @@ function actionKind(action: string): string {
   if (normalized.includes('update') || normalized === '编辑' || normalized === '修改') {
     return 'update';
   }
+  if (normalized.includes('import') || normalized === '导入') return 'create';
   if (normalized.includes('move') || normalized === '迁移') return 'move';
   if (normalized.includes('set') || normalized.includes('category')) return 'set';
   return 'other';

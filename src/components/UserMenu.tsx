@@ -5,12 +5,14 @@ import {
   ChevronDownIcon,
   KeyIcon,
   LogoutIcon,
+  ServerIcon,
   ShieldIcon,
 } from './Icons';
 
 interface UserMenuProps {
   user: AuthUser;
   onChangePassword: () => void;
+  onOpenTokens: () => void;
   onOpenAdmin: () => void;
   onLogout: () => void;
 }
@@ -25,6 +27,7 @@ function firstChar(value: string): string {
 export function UserMenu({
   user,
   onChangePassword,
+  onOpenTokens,
   onOpenAdmin,
   onLogout,
 }: UserMenuProps) {
@@ -124,6 +127,16 @@ export function UserMenu({
           >
             <KeyIcon size={15} />
             修改密码
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="user-menu-item"
+            onClick={() => runAction(onOpenTokens)}
+          >
+            <ServerIcon size={15} />
+            API 与令牌
           </button>
 
           {isAdmin && (

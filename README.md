@@ -1,7 +1,7 @@
 # THE IC · 10×10 元器件仓位库 · 服务器版
 
 > 给每一颗电阻、电容和芯片一个固定坐标。10 × 10 共 100 个物理仓位，网站用同样的 10 × 10 画布一一对应。
-> 本分支（`server`）面向**服务器 Docker 持久化部署**，新增密码登录、多用户独立库存、管理面板与自动备份。
+> 本分支（`server`）面向**服务器 Docker 持久化部署**，新增密码登录、自助注册、多用户独立库存、管理面板、自动备份、API Token 外部接口、文件导入与站内 Wiki。
 
 [![Node](https://img.shields.io/badge/Node.js-%E2%89%A522.5-2f6f4e?style=flat-square)](https://nodejs.org/)
 [![React](https://img.shields.io/badge/React-19-2d5ea8?style=flat-square)](https://react.dev/)
@@ -17,8 +17,11 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| **密码登录** | scrypt 加盐哈希存储密码、HttpOnly + SameSite=Lax 会话 Cookie、登录失败限流、安全响应头（CSP 等）；支持登录后修改密码。 |
+| **密码登录与注册** | scrypt 加盐哈希存储密码、HttpOnly + SameSite=Lax 会话 Cookie、登录失败限流、安全响应头（CSP 等）；登录页支持自助注册普通账号并自动登录，登录后可修改密码。 |
 | **多用户独立库存** | 每个用户拥有彼此不可见的存储集、仓位、元器件类型（含自定义类型）、自定义下拉选项、撤销/重做历史与活动记录。 |
+| **API Token 与 /api/v1** | 账号菜单「API 与令牌」可创建/吊销 Bearer Token（仅显示一次、服务端只存摘要）；提供 `/api/v1` 存储集、仓位、类型、撤销/重做与 CSV 导出接口。 |
+| **文件导入** | 顶栏「导入」支持 `.xlsx` / `.csv`，兼容《合并表.xlsx》多工作表与通用单表；先预览识别结果，非标/无法识别行整行标红并可逐项编辑，支持跳过或覆盖已有仓位，整批可一步撤销。 |
+| **站内 Wiki** | 顶栏 Wiki 入口打开 `/wiki`，文档源位于 `wiki/`（使用指南、API 文档、导入功能说明），与主界面保持统一风格。 |
 | **管理面板** | 管理员可创建 / 停用 / 启用 / 删除用户、重置密码、调整角色；查看系统概览、全局操作日志；创建、列出并下载数据库备份。 |
 | **Docker 持久化** | 多阶段构建、非 root 运行、`/data` 命名卷保存 SQLite 数据库与备份、健康检查、优雅退出；启动时及定时自动备份。 |
 | **GitHub Actions + GHCR** | push / PR 自动构建与后端测试；push 到 `server` 分支、打 `v*` 标签或手动触发时构建并推送镜像到 `ghcr.io/steamdemouser001/the-ic`（`:server`、`:latest`、`:sha-…`、`:v*`）。 |
@@ -73,7 +76,7 @@ docker compose up -d --build
   - 若 `IC_ADMIN_PASSWORD` 留空，后端会生成随机 16 位密码，并**仅在启动日志中打印一次**：`docker compose logs the-ic | grep 初始密码`。
   - 若显式设置的密码不足 8 位，服务会拒绝启动并提示。
   - `IC_ADMIN_PASSWORD` 只在首次初始化时生效，修改 `.env` 不会重置已有密码；请登录后通过账号菜单「修改密码」或管理面板重置。
-- **新用户**：由管理员在「管理面板 → 用户管理」创建；每个新用户自动获得内置 9 个元器件类型，以及「我的主库」「扩展存储集」两个空存储集。
+- **新用户**：可在登录页切换到「注册」自助注册（注册后自动登录），或由管理员在「管理面板 → 用户管理」创建；每个新用户自动获得内置 9 个元器件类型，以及「我的主库」「扩展存储集」两个空存储集。
 - **老数据迁移**：将旧单用户数据库放入数据卷后首次启动，历史存储集、仓位、类型、下拉选项、撤销历史与活动记录会自动归属给初始管理员，不会丢失。
 
 ### 数据持久化
@@ -134,7 +137,8 @@ docker compose start the-ic
 
 - **认证**：`POST /api/auth/login` 成功后在浏览器写入 `the_ic_session` Cookie（`HttpOnly; SameSite=Lax; Path=/`，有效期由 `IC_SESSION_DAYS` 决定；`Secure` 由 `IC_COOKIE_SECURE` 决定）。服务端只保存 token 的 SHA-256 哈希；停用用户、重置/修改密码会吊销相应会话。
 - **密码规则**：8–128 个字符；使用 Node 内置 `crypto.scryptSync`（随机 16 字节盐）存储，验证使用 `timingSafeEqual`。
-- **用户名规则**：3–24 个字符，允许字母、数字、点、下划线、短横线，不区分大小写唯一；显示名称最多 32 个字符。
+- **用户名规则**：3–24 个字符，允许字母、数字、点、下划线、短横线，不区分大小写唯一；显示名称最多 32 个字符。注册接口按 IP 限流（10 分钟内最多 10 次尝试）。
+- **API Token**：`POST /api/auth/tokens` 创建，格式 `ic_…`，完整 Token 仅创建时返回一次，服务端保存 SHA-256 摘要；每账号最多 20 个，可通过 `DELETE /api/auth/tokens/:id` 吊销，停用/删除用户时自动失效。`/api/v1/**` 仅接受 `Authorization: Bearer <token>`，权限与库存范围等同所属用户，不支持管理员接口。
 - **登录限流**：同一 `IP + 用户名` 10 分钟内失败 5 次后暂时锁定并返回 429。
 - **普通用户**：在自己独立的库存内拥有完整权限——入库、编辑、清空、迁移、撤销/重做、存储集管理、元器件类型管理、CSV 导出。
 - **管理员**：拥有普通用户全部能力，并可进入管理面板管理用户、查看全局统计与操作审计日志、创建/下载系统备份。管理员默认看不到其他用户的库存内容，管理面板仅聚合数量统计与全局日志摘要。
@@ -155,10 +159,16 @@ docker compose start the-ic
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
 | GET | `/api/health` | 公开 | 健康检查（Docker / 反代探活） |
+| POST | `/api/auth/register` | 公开 | `{ username, password, displayName? }`，自助注册普通账号并自动登录 |
 | POST | `/api/auth/login` | 公开 | `{ username, password }`，成功设置会话 Cookie 并返回 `{ user }` |
 | POST | `/api/auth/logout` | 公开 | 删除当前会话并清除 Cookie |
 | GET | `/api/auth/me` | 需登录 | 当前用户信息，未登录返回 401 |
 | POST | `/api/auth/change-password` | 需登录 | `{ currentPassword, newPassword }`，成功后吊销其它会话 |
+| GET / POST | `/api/auth/tokens` | 需登录 | 列出 API Token（仅元数据）/ 创建 Token `{ name }`，返回一次性完整 `token` |
+| DELETE | `/api/auth/tokens/:id` | 需登录 | 吊销自己的 API Token |
+| POST | `/api/import/preview?filename=...` | 需登录 | 上传 `.xlsx` / `.csv` 原始内容，返回识别结果、行级问题与格式摘要 |
+| POST | `/api/import/commit` | 需登录 | `{ setId, rows, overwrite }`，事务批量写入并记为一步可撤销操作 |
+| GET/POST/PATCH/DELETE | `/api/v1/**` | API Token | Bearer Token 外部 REST 接口：`/me`、`/bootstrap`、`/sets*`、`/sets/:id/slots*`、`/categories`、`/undo`、`/redo`、`/export.csv` 等，详见站内 Wiki |
 | GET | `/api/admin/overview` | 管理员 | 用户、存储集、仓位、数据库大小、备份数量、运行时概览 |
 | GET / POST | `/api/admin/users` | 管理员 | 用户列表（含存储集数/占用仓位数/活跃会话数）/ 创建用户 |
 | PATCH / DELETE | `/api/admin/users/:id` | 管理员 | 修改显示名、角色、停用状态、重置密码 / 删除用户及其库存 |
@@ -166,7 +176,7 @@ docker compose start the-ic
 | GET / POST | `/api/admin/backups` | 管理员 | 备份列表 / 立即创建备份 |
 | GET | `/api/admin/backups/:name/download` | 管理员 | 下载备份 `.db` 文件 |
 
-- 除 `/api/health` 与 `/api/auth/login`、`/api/auth/logout` 外，所有 `/api/**` 接口都需要登录态；未登录返回 401 `{ error: '请先登录' }`，非管理员访问 admin 接口返回 403。
+- 除 `/api/health`、`/api/auth/register`、`/api/auth/login`、`/api/auth/logout` 外，所有 `/api/**` 接口都需要登录态；未登录返回 401 `{ error: '请先登录' }`，非管理员访问 admin 接口返回 403。`/api/v1/**` 独立使用 `Authorization: Bearer <token>` 鉴权，不依赖浏览器登录态。
 - 原有接口路径与响应结构保持不变（`/api/bootstrap`、`/api/sets*`、`/api/categories*`、`/api/undo`、`/api/redo`、`/api/sets/:setId/export.csv` 等），只是数据自动限定在当前登录用户的个人库存内。
 - 所有接口响应带 `Cache-Control: no-store`，并附带 CSP、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 等安全头。
 
@@ -226,18 +236,22 @@ the-ic/
 ├─ deploy/nginx.conf.example
 ├─ Dockerfile / docker-compose.yml / .dockerignore / .env.example
 ├─ docs/images/            # README 展示截图（主界面、登录、管理面板）
+├─ wiki/                   # 站内 Wiki 文档源（home.md / api.md / import.md）
 ├─ src/                    # React 前端
 │  ├─ App.tsx              # 认证流程、库存状态、存储集/搜索/仓位操作编排
 │  ├─ components/          # LoginScreen、UserMenu、AdminPanelModal、ChangePasswordModal、
 │  │                       # GridCanvas、Cell、SearchBox、Inspector、SlotForm、Dropdown、
-│  │                       # ComboBox、CategoryManagerModal、QuickAddModal 等
+│  │                       # ComboBox、CategoryManagerModal、QuickAddModal、
+│  │                       # ImportModal、ApiTokenModal、WikiPage、Markdown 等
 │  ├─ data/meta.ts         # 内置类型、图标预设、状态、参数建议
 │  ├─ lib/                 # search.ts、canvas.ts、format.ts
 │  └─ api.ts / types.ts / styles.css
 ├─ server/
 │  ├─ index.mjs            # REST API、静态托管、安全头、鉴权中间件、优雅退出
 │  ├─ db.mjs               # SQLite 表结构/迁移、按用户隔离的 CRUD、撤销重做、种子数据
-│  ├─ auth.mjs             # scrypt 密码、会话 Cookie、登录限流、初始管理员、管理员接口
+│  ├─ auth.mjs             # scrypt 密码、会话 Cookie、注册、登录限流、API Token、初始管理员、管理员接口
+│  ├─ import.mjs           # CSV/XLSX 导入识别、合并表格式与通用表头映射
+│  ├─ xlsx.mjs             # 零依赖 XLSX 读取（ZIP + XML 解析）
 │  ├─ backups.mjs          # SQLite 备份创建/清理/下载校验、定时备份
 │  ├─ seed-data.mjs        # 44 条初始仓位
 │  └─ data/                # 本机运行时数据（已 gitignore）
@@ -258,8 +272,9 @@ the-ic/
 
 | | `main`（本地版） | `server`（本分支，服务器版） |
 | --- | --- | --- |
-| 访问控制 | 本机直接访问，无登录 | 密码登录 + HttpOnly 会话 Cookie |
-| 数据 | 单用户，`server/data/inventory.db` | 多用户按 `user_id` 隔离 |
+| 访问控制 | 本机直接访问，无登录 | 密码登录 + 自助注册 + HttpOnly 会话 Cookie + API Token |
+| 数据 | 单用户，`server/data/inventory.db` | 多用户按 `user_id` 隔离，支持 xlsx/csv 导入预览与批量撤销 |
 | 管理 | 无 | 管理面板：用户 / 概览 / 日志 / 备份 |
+| 文档与接口 | 无 | 站内 Wiki（`/wiki`）+ Bearer 鉴权的 `/api/v1` REST 接口 |
 | 部署 | `start.bat` / `start.sh` / `npm start` | Docker Compose + `/data` 持久化卷 + GHCR 镜像 |
 | 自动化 | 无 | GitHub Actions：CI + GHCR 镜像发布 |

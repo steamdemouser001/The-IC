@@ -29,7 +29,9 @@ import {
   dbPath,
   closeDb,
   getSystemStats,
+  importSlots,
 } from './db.mjs';
+import { parseImportBuffer } from './import.mjs';
 import {
   ensureInitialAdmin,
   requireAuth,
@@ -48,6 +50,12 @@ import {
   deleteUserByAdmin,
   getAdminOverview,
   listAdminActivity,
+  registerUser,
+  createApiToken,
+  listApiTokens,
+  revokeApiToken,
+  requireApiToken,
+  cleanupRegisterAttempts,
 } from './auth.mjs';
 import {
   listBackups,
@@ -104,7 +112,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '128kb' }));
+app.use(express.json({ limit: '512kb' }));
 
 function parsePosition(raw) {
   if (!/^\d{1,3}$/.test(raw)) {
@@ -118,10 +126,11 @@ function parsePosition(raw) {
 }
 
 function parseSetId(raw) {
-  if (!/^\d{1,9}$/.test(raw)) {
+  const text = String(raw ?? '');
+  if (!/^\d{1,9}$/.test(text)) {
     throw new HttpError(400, '存储集编号不正确');
   }
-  const id = Number(raw);
+  const id = Number(text);
   if (!Number.isInteger(id) || id < 1) {
     throw new HttpError(400, '存储集编号不正确');
   }
@@ -152,10 +161,78 @@ function csvCell(value) {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
+function buildSetCsv(setId) {
+  const set = getSet(setId);
+  const { slots } = listSlots(setId);
+  const categoryLabels = new Map(
+    listCategories().map((category) => [category.key, category.label]),
+  );
+  const header = [
+    '存储集',
+    '位置',
+    '行',
+    '列',
+    '类别',
+    '名称',
+    '参数/型号',
+    '封装',
+    '耐压',
+    '误差',
+    '数量',
+    '状态',
+    '标签',
+    '备注',
+    '更新时间',
+  ];
+  const rows = slots.map((slot) => {
+    const row = Math.floor((slot.position - 1) / 10) + 1;
+    const col = ((slot.position - 1) % 10) + 1;
+    return [
+      set.name,
+      slot.position,
+      row,
+      col,
+      slot.occupied ? categoryLabels.get(slot.category) ?? slot.category : '',
+      slot.name,
+      slot.value,
+      slot.package,
+      slot.voltage,
+      slot.tolerance,
+      slot.occupied ? slot.quantity : '',
+      STATUS_LABELS[slot.status] ?? slot.status,
+      slot.tags.join(' / '),
+      slot.note,
+      slot.updatedAt ?? '',
+    ];
+  });
+  const csv = `\uFEFF${[header, ...rows]
+    .map((row) => row.map(csvCell).join(','))
+    .join('\r\n')}\r\n`;
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  return { csv, setId, stamp };
+}
+
+function parseTokenId(raw) {
+  const text = String(raw ?? '');
+  if (!/^\d{1,9}$/.test(text) || Number(text) < 1) {
+    throw new HttpError(400, 'API Token 编号不正确');
+  }
+  return Number(text);
+}
+
 /* --------------------------------- 公共接口 --------------------------------- */
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, time: new Date().toISOString() });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  const result = registerUser(req, req.body ?? {});
+  res.setHeader(
+    'Set-Cookie',
+    buildSessionCookie(req, result.token, result.maxAgeSeconds),
+  );
+  res.status(201).json({ user: result.user });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -177,12 +254,175 @@ app.get('/api/auth/me', (req, res) => {
   res.json({ user: getCurrentUser(req) });
 });
 
+/* ------------------------------ 外部 API（Bearer Token） ------------------------------ */
+
+app.use('/api/v1', requireApiToken);
+
+app.get('/api/v1/me', (req, res) => {
+  res.json({ user: req.user });
+});
+
+app.get('/api/v1/bootstrap', (_req, res) => {
+  res.json(getBootstrapData());
+});
+
+app.get('/api/v1/sets', (_req, res) => {
+  res.json({ sets: listSets() });
+});
+
+app.post('/api/v1/sets', (req, res) => {
+  res.status(201).json({ set: createSet(req.body ?? {}) });
+});
+
+app.get('/api/v1/sets/:setId', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json({ set: getSet(setId) });
+});
+
+app.patch('/api/v1/sets/:setId', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json({ set: updateSet(setId, req.body ?? {}) });
+});
+
+app.delete('/api/v1/sets/:setId', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json({ removed: deleteSet(setId) });
+});
+
+app.post('/api/v1/sets/:setId/move', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const direction = req.body?.direction;
+  if (direction !== 'up' && direction !== 'down') {
+    throw new HttpError(400, '移动方向只能是 up 或 down', { field: 'direction' });
+  }
+  res.json({ sets: moveSet(setId, direction) });
+});
+
+app.get('/api/v1/sets/:setId/slots', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json(listSlots(setId));
+});
+
+app.get('/api/v1/sets/:setId/slots/:position', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  res.json({ slot: getSlot(setId, position) });
+});
+
+app.post('/api/v1/sets/:setId/slots/:position', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  res.status(201).json({
+    slot: createSlot(setId, position, req.body ?? {}),
+    history: getHistoryState(),
+  });
+});
+
+app.put('/api/v1/sets/:setId/slots/:position', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  res.json({
+    slot: updateSlot(setId, position, req.body ?? {}),
+    history: getHistoryState(),
+  });
+});
+
+app.delete('/api/v1/sets/:setId/slots/:position', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  res.json({
+    removed: deleteSlot(setId, position),
+    history: getHistoryState(),
+  });
+});
+
+app.post('/api/v1/sets/:setId/slots/:position/move', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const position = parsePosition(req.params.position);
+  const to = req.body?.to;
+  if (!Number.isInteger(to) || to < 1 || to > SLOT_COUNT) {
+    throw new HttpError(400, '目标仓位编号必须在 1–100 之间', { field: 'to' });
+  }
+  res.json(moveSlot(setId, position, to));
+});
+
+app.get('/api/v1/sets/:setId/activity', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+  res.json({ activity: listActivity(setId, limit) });
+});
+
+app.get('/api/v1/sets/:setId/export.csv', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  const { csv, stamp } = buildSetCsv(setId);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="the-ic-set-${setId}-${stamp}.csv"`,
+  );
+  res.send(csv);
+});
+
+app.get('/api/v1/categories', (_req, res) => {
+  res.json({ categories: listCategories() });
+});
+
+app.post('/api/v1/undo', (_req, res) => {
+  res.json(undoLast());
+});
+
+app.post('/api/v1/redo', (_req, res) => {
+  res.json(redoLast());
+});
+
+app.use('/api/v1', (_req, res) => {
+  res.status(404).json({ error: '接口不存在' });
+});
+
 /* ------------------------------ 以下接口需登录 ------------------------------ */
 
 app.use('/api', requireAuth);
 
 app.post('/api/auth/change-password', (req, res) => {
   res.json(changePassword(req, req.body ?? {}));
+});
+
+/* ------------------------------- API Token 管理 ------------------------------- */
+
+app.get('/api/auth/tokens', (req, res) => {
+  res.json({ tokens: listApiTokens(req) });
+});
+
+app.post('/api/auth/tokens', (req, res) => {
+  res.status(201).json(createApiToken(req, req.body ?? {}));
+});
+
+app.delete('/api/auth/tokens/:id', (req, res) => {
+  const id = parseTokenId(req.params.id);
+  res.json({ removed: revokeApiToken(req, id), ok: true });
+});
+
+/* ------------------------------- 导入文件 ------------------------------- */
+
+app.post(
+  '/api/import/preview',
+  express.raw({ type: () => true, limit: '5mb' }),
+  (req, res) => {
+    const rawName = typeof req.query.filename === 'string' ? req.query.filename : '';
+    if (!rawName || rawName.length > 200) {
+      throw new HttpError(400, '请提供有效的文件名（filename 参数）');
+    }
+    const fileName = path.basename(rawName);
+    if (!Buffer.isBuffer(req.body)) {
+      throw new HttpError(400, '请上传 .xlsx 或 .csv 文件内容');
+    }
+    res.json(parseImportBuffer(fileName, req.body, listCategories()));
+  },
+);
+
+app.post('/api/import/commit', (req, res) => {
+  const setId = parseSetId(req.body?.setId);
+  res.json(importSlots(setId, req.body ?? {}));
 });
 
 /* ------------------------------- 存储集 ------------------------------- */
@@ -325,53 +565,7 @@ app.get('/api/sets/:setId/activity', (req, res) => {
 
 app.get('/api/sets/:setId/export.csv', (req, res) => {
   const setId = parseSetId(req.params.setId);
-  const set = getSet(setId);
-  const { slots } = listSlots(setId);
-  const categoryLabels = new Map(
-    listCategories().map((category) => [category.key, category.label]),
-  );
-  const header = [
-    '存储集',
-    '位置',
-    '行',
-    '列',
-    '类别',
-    '名称',
-    '参数/型号',
-    '封装',
-    '耐压',
-    '误差',
-    '数量',
-    '状态',
-    '标签',
-    '备注',
-    '更新时间',
-  ];
-  const rows = slots.map((slot) => {
-    const row = Math.floor((slot.position - 1) / 10) + 1;
-    const col = ((slot.position - 1) % 10) + 1;
-    return [
-      set.name,
-      slot.position,
-      row,
-      col,
-      slot.occupied
-        ? categoryLabels.get(slot.category) ?? slot.category
-        : '',
-      slot.name,
-      slot.value,
-      slot.package,
-      slot.voltage,
-      slot.tolerance,
-      slot.occupied ? slot.quantity : '',
-      STATUS_LABELS[slot.status] ?? slot.status,
-      slot.tags.join(' / '),
-      slot.note,
-      slot.updatedAt ?? '',
-    ];
-  });
-  const csv = `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const { csv, stamp } = buildSetCsv(setId);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader(
     'Content-Disposition',
@@ -507,6 +701,7 @@ try {
 
 cleanupExpiredSessions();
 cleanupLoginFailures();
+cleanupRegisterAttempts();
 
 if (adminInit.created) {
   if (adminInit.initialPassword) {
@@ -533,6 +728,7 @@ const sessionCleanupTimer = setInterval(() => {
   try {
     cleanupExpiredSessions();
     cleanupLoginFailures();
+    cleanupRegisterAttempts();
   } catch (error) {
     console.error('[the-ic] 清理过期会话失败：', error?.message ?? error);
   }
