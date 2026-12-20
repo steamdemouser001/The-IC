@@ -1,7 +1,7 @@
 # 自助注册、API Token、站内 Wiki 与文件导入
 
 - 日期：2026-12-20
-- 对应分支：`server`（独立工作树 `../the-ic-server`）
+- 对应分支/提交：`server` 分支（`7260651`），独立工作树 `../the-ic-server`
 - 需求：
   1. 在 `server` 分支上更新；
   2. 增加注册功能；
@@ -77,6 +77,10 @@
   - 账号菜单「API 与令牌」可创建 Token 并显示一次性完整 Token 与列表；
   - 导入弹窗模拟上传 CSV，3 行数据正确显示 1 行标红需修正、移除后确认导入 2 条，主界面仓位与操作历史同步更新；
   - `/wiki?doc=import` 正常渲染标题、表格、代码块与目录，截图确认样式与主界面一致。
+- **GitHub Actions / GHCR**：
+  - `CI / server`：<https://github.com/steamdemouser001/The-IC/actions/runs/50644733469> ✅
+  - `Docker Image / server`：<https://github.com/steamdemouser001/The-IC/actions/runs/50644733426> ✅
+  - 已推送镜像标签：`ghcr.io/steamdemouser001/the-ic:server`、`latest`、`sha-7260651`。
 
 ## 涉及文件
 
