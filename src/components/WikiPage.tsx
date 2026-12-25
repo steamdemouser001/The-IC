@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import homeSource from '../../wiki/home.md?raw';
 import apiSource from '../../wiki/api.md?raw';
+import bomSource from '../../wiki/bom.md?raw';
 import importSource from '../../wiki/import.md?raw';
 import { GITHUB_REPO_URL } from '../lib/links';
 import { BrandMark, GithubIcon } from './Icons';
 import { Markdown } from './Markdown';
 
-type WikiDocId = 'home' | 'api' | 'import';
+type WikiDocId = 'home' | 'api' | 'import' | 'bom';
 
 interface WikiDocDef {
   id: WikiDocId;
@@ -38,12 +39,19 @@ const WIKI_DOCS: WikiDocDef[] = [
     description: '支持格式、列识别规则、标红修正与覆盖策略',
     source: importSource,
   },
+  {
+    id: 'bom',
+    label: 'BOM 扣减',
+    shortLabel: 'BOM',
+    description: '物料匹配、板数倍率与库存不足处理',
+    source: bomSource,
+  },
 ];
 
 function readDocFromLocation(): WikiDocId {
   if (typeof window === 'undefined') return 'home';
   const raw = new URLSearchParams(window.location.search).get('doc');
-  if (raw === 'api' || raw === 'import' || raw === 'home') return raw;
+  if (raw === 'bom' || raw === 'api' || raw === 'import' || raw === 'home') return raw;
   return 'home';
 }
 

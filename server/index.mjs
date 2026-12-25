@@ -30,8 +30,10 @@ import {
   closeDb,
   getSystemStats,
   importSlots,
+  deductBom,
 } from './db.mjs';
 import { parseImportBuffer } from './import.mjs';
+import { BomInputError, parseBomBuffer } from './bom.mjs';
 import {
   ensureInitialAdmin,
   requireAuth,
@@ -375,6 +377,19 @@ app.post('/api/v1/redo', (_req, res) => {
   res.json(redoLast());
 });
 
+app.post(
+  '/api/v1/bom/preview',
+  express.raw({ type: () => true, limit: '5mb' }),
+  (req, res) => {
+    res.json(buildBomPreview(req));
+  },
+);
+
+app.post('/api/v1/sets/:setId/bom/commit', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json(deductBom(setId, req.body ?? {}));
+});
+
 app.use('/api/v1', (_req, res) => {
   res.status(404).json({ error: '接口不存在' });
 });
@@ -402,6 +417,31 @@ app.delete('/api/auth/tokens/:id', (req, res) => {
   res.json({ removed: revokeApiToken(req, id), ok: true });
 });
 
+
+function buildBomPreview(req) {
+  const setId = parseSetId(req.query.setId);
+  const rawName = typeof req.query.filename === 'string' ? req.query.filename : '';
+  if (!rawName || rawName.length > 200) {
+    throw new HttpError(400, '请提供有效的文件名（filename 参数）');
+  }
+  if (!Buffer.isBuffer(req.body)) {
+    throw new HttpError(400, '请上传 .xlsx 或 .csv 格式的 BOM 文件');
+  }
+  const { slots } = listSlots(setId);
+  try {
+    return parseBomBuffer({
+      fileName: path.basename(rawName),
+      buffer: req.body,
+      slots,
+    });
+  } catch (error) {
+    if (error instanceof BomInputError) {
+      throw new HttpError(400, error.message);
+    }
+    throw error;
+  }
+}
+
 /* ------------------------------- 导入文件 ------------------------------- */
 
 app.post(
@@ -423,6 +463,21 @@ app.post(
 app.post('/api/import/commit', (req, res) => {
   const setId = parseSetId(req.body?.setId);
   res.json(importSlots(setId, req.body ?? {}));
+});
+
+/* ------------------------------- BOM 扣减 ------------------------------- */
+
+app.post(
+  '/api/bom/preview',
+  express.raw({ type: () => true, limit: '5mb' }),
+  (req, res) => {
+    res.json(buildBomPreview(req));
+  },
+);
+
+app.post('/api/sets/:setId/bom/commit', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json(deductBom(setId, req.body ?? {}));
 });
 
 /* ------------------------------- 存储集 ------------------------------- */

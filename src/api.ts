@@ -9,6 +9,9 @@ import type {
   ApiTokenCreated,
   AuthUser,
   BackupInfo,
+  BomCommitResponse,
+  BomCommitRow,
+  BomPreviewResponse,
   BootstrapData,
   CategoryDef,
   HistoryActionResponse,
@@ -197,6 +200,53 @@ export const api = {
     request<ImportCommitResponse>(
       '/api/import/commit',
       jsonOptions('POST', { setId, rows, overwrite }),
+    ),
+
+  previewBom: async (setId: number, file: File): Promise<BomPreviewResponse> => {
+    let response: Response;
+    try {
+      response = await fetch(
+        `/api/bom/preview?setId=${setId}&filename=${encodeURIComponent(file.name)}`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file,
+        },
+      );
+    } catch {
+      throw new ApiError('无法连接到服务，请确认后端已启动后重试', 0);
+    }
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      if (response.status === 401) unauthorizedHandler?.();
+      const body = (data ?? {}) as { error?: string; fields?: { field?: string } };
+      throw new ApiError(
+        body.error || `识别失败（${response.status}）`,
+        response.status,
+        body.fields?.field,
+      );
+    }
+    return data as BomPreviewResponse;
+  },
+
+  commitBom: (
+    setId: number,
+    rows: BomCommitRow[],
+    options: { multiplier: number; allowShortage: boolean },
+  ): Promise<BomCommitResponse> =>
+    request<BomCommitResponse>(
+      `/api/sets/${setId}/bom/commit`,
+      jsonOptions('POST', {
+        rows,
+        multiplier: options.multiplier,
+        allowShortage: options.allowShortage,
+      }),
     ),
 
   adminListBackups: () => request<{ backups: BackupInfo[] }>('/api/admin/backups'),

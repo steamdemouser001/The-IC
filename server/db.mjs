@@ -1137,6 +1137,43 @@ function applyOperation(op, mode, userId) {
       }
       break;
     }
+    case 'slot.bom': {
+      if (!setExists()) fail('所属存储集已不存在');
+      if (!before || !after || !Array.isArray(before.slots) || !Array.isArray(after.slots)) {
+        fail('BOM 扣减数据不完整');
+      }
+      const expectedSlots = mode === 'undo' ? after.slots : before.slots;
+      const targetSlots = mode === 'undo' ? before.slots : after.slots;
+      if (expectedSlots.length !== targetSlots.length) fail('BOM 扣减数据不完整');
+      for (const item of expectedSlots) {
+        if (!item || !Number.isInteger(item.position)) fail('BOM 扣减数据不完整');
+        const existing = stmt.getSlotRow.get(setId, item.position);
+        if (!slotMatchesSnapshot(existing, item.snapshot)) {
+          throw new HttpError(409, SLOT_CONFLICT_MESSAGE);
+        }
+      }
+      for (const item of targetSlots) {
+        if (!item || !Number.isInteger(item.position)) fail('BOM 扣减数据不完整');
+        const existing = stmt.getSlotRow.get(setId, item.position);
+        if (!existing) fail(`仓位 #${pad(item.position)} 当前为空`);
+        stmt.updateSlot.run(
+          item.snapshot.category,
+          item.snapshot.name,
+          item.snapshot.value,
+          item.snapshot.package,
+          item.snapshot.voltage,
+          item.snapshot.tolerance,
+          item.snapshot.quantity,
+          item.snapshot.status,
+          item.snapshot.note,
+          item.snapshot.tags,
+          item.snapshot.updated_at,
+          setId,
+          item.position,
+        );
+      }
+      break;
+    }
     default:
       fail('未知的操作类型');
   }
@@ -2372,6 +2409,146 @@ export function importSlots(setId, input) {
       skipped: skipped.length,
       skippedPositions: skipped,
       overwritten,
+      activeSetId: setId,
+      ...getBootstrapData(),
+    };
+  });
+}
+
+export function deductBom(setId, input) {
+  const userId = requireActorId();
+  assertSetId(setId);
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new HttpError(400, '请求内容格式不正确');
+  }
+  const rows = input.rows;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw new HttpError(400, '没有需要扣减的 BOM 条目');
+  }
+  if (rows.length > 1000) {
+    throw new HttpError(400, '单次扣减最多支持 1000 条 BOM 条目');
+  }
+  const multiplierRaw = input.multiplier === undefined ? 1 : Number(input.multiplier);
+  if (!Number.isInteger(multiplierRaw) || multiplierRaw < 1 || multiplierRaw > 9999) {
+    throw new HttpError(400, '板数倍率必须是 1–9999 之间的整数', { field: 'multiplier' });
+  }
+  if (input.allowShortage !== undefined && typeof input.allowShortage !== 'boolean') {
+    throw new HttpError(400, 'allowShortage 必须是布尔值', { field: 'allowShortage' });
+  }
+  const allowShortage = input.allowShortage === true;
+
+  return withTransaction(() => {
+    const set = getSet(setId);
+    const seen = new Set();
+    const prepared = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const raw = rows[index];
+      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new HttpError(400, `第 ${index + 1} 行数据格式不正确`);
+      }
+      const position = Number(raw.position);
+      assertPosition(position);
+      if (seen.has(position)) {
+        throw new HttpError(400, `第 ${index + 1} 行重复匹配到仓位 #${pad(position)}`, {
+          field: 'position',
+        });
+      }
+      seen.add(position);
+      const perBoardQty = Number(raw.quantity);
+      if (!Number.isInteger(perBoardQty) || perBoardQty < 1 || perBoardQty > 99999) {
+        throw new HttpError(400, `第 ${index + 1} 行单板用量必须是 1–99999 的整数`, {
+          field: 'quantity',
+        });
+      }
+      const existing = stmt.getSlotRow.get(setId, position);
+      if (!existing) {
+        throw new HttpError(409, `第 ${index + 1} 行匹配的仓位 #${pad(position)} 当前为空`, {
+          field: 'position',
+        });
+      }
+      const need = perBoardQty * multiplierRaw;
+      if (need > 99999999) {
+        throw new HttpError(400, `第 ${index + 1} 行扣减数量过大`, { field: 'quantity' });
+      }
+      if (!allowShortage && Number(existing.quantity) < need) {
+        throw new HttpError(
+          409,
+          `仓位 #${pad(position)} ·「${existing.name}」库存不足：需要 ${need}，现有 ${existing.quantity}`,
+          { field: 'quantity' },
+        );
+      }
+      const nextQuantity = Math.max(0, Number(existing.quantity) - need);
+      const beforeSnapshot = snapshotSlotRow(existing);
+      const beforeStatus = existing.status;
+      let nextStatus = beforeStatus;
+      if (nextQuantity === 0) nextStatus = 'out';
+      else if (beforeStatus === 'out') nextStatus = 'ok';
+      prepared.push({
+        position,
+        need,
+        shortage: Math.max(0, need - Number(existing.quantity)),
+        beforeRow: existing,
+        beforeSnapshot,
+        nextQuantity,
+        nextStatus,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const beforeSlots = [];
+    const afterSlots = [];
+    let shortaged = 0;
+    for (const item of prepared) {
+      stmt.updateSlot.run(
+        item.beforeRow.category,
+        item.beforeRow.name,
+        item.beforeRow.value,
+        item.beforeRow.package,
+        item.beforeRow.voltage,
+        item.beforeRow.tolerance,
+        item.nextQuantity,
+        item.nextStatus,
+        item.beforeRow.note,
+        item.beforeRow.tags,
+        now,
+        setId,
+        item.position,
+      );
+      const afterRow = stmt.getSlotRow.get(setId, item.position);
+      beforeSlots.push({ position: item.position, snapshot: item.beforeSnapshot });
+      afterSlots.push({
+        position: item.position,
+        snapshot: afterRow ? snapshotSlotRow(afterRow) : null,
+      });
+      if (item.shortage > 0) shortaged += 1;
+    }
+
+    const label =
+      multiplierRaw > 1
+        ? `BOM 扣减 ${prepared.length} 项 ×${multiplierRaw}`
+        : `BOM 扣减 ${prepared.length} 项`;
+    recordOperation({
+      kind: 'slot.bom',
+      label,
+      setId,
+      setName: set.name,
+      position: null,
+      before: { slots: beforeSlots },
+      after: { slots: afterSlots },
+      at: now,
+    });
+    logActivity(
+      setId,
+      set.name,
+      'bom',
+      null,
+      `${label}${shortaged > 0 ? `（${shortaged} 项库存不足已扣至 0）` : ''}`,
+      now,
+    );
+
+    return {
+      deducted: prepared.length,
+      shortaged,
       activeSetId: setId,
       ...getBootstrapData(),
     };

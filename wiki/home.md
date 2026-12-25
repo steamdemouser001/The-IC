@@ -6,6 +6,7 @@ THE IC 是一个 **10 × 10 元器件仓位库**：每个存储集包含 100 个
 
 - [使用指南](/wiki)
 - [API 文档](/wiki?doc=api) · API Token 创建、Bearer 鉴权、`/api/v1` 接口与示例
+- [BOM 扣减](/wiki?doc=bom) · 按装配板数批量扣减已有库存
 - [导入功能说明](/wiki?doc=import) · `.xlsx` / `.csv` 格式、识别规则、标红修正与冲突处理
 
 ## 账号与注册

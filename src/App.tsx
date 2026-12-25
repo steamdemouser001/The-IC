@@ -4,6 +4,7 @@ import { ApiError, api, setUnauthorizedHandler } from './api';
 import type {
   ActivityItem,
   AuthUser,
+  BomCommitResponse,
   BootstrapData,
   CategoryDef,
   FieldOptions,
@@ -33,6 +34,7 @@ import {
 } from './lib/format';
 import { AdminPanelModal } from './components/AdminPanelModal';
 import { ApiTokenModal } from './components/ApiTokenModal';
+import { BomDeductModal } from './components/BomDeductModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { EditSlotModal } from './components/EditSlotModal';
@@ -150,6 +152,7 @@ function InventoryApp() {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [bomOpen, setBomOpen] = useState(false);
 
   const [sets, setSets] = useState<StorageSet[]>([]);
   const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
@@ -984,6 +987,14 @@ function InventoryApp() {
     [applyRestoredState],
   );
 
+  const handleDeducted = useCallback(
+    (payload: BomCommitResponse) => {
+      applyRestoredState(payload);
+      setBomOpen(false);
+    },
+    [applyRestoredState],
+  );
+
   const runHistory = useCallback(
     async (action: 'undo' | 'redo') => {
       if (
@@ -998,6 +1009,7 @@ function InventoryApp() {
         changePasswordOpen ||
         tokenOpen ||
         importOpen ||
+        bomOpen ||
         loading ||
         loadError
       ) {
@@ -1031,6 +1043,7 @@ function InventoryApp() {
       changePasswordOpen,
       tokenOpen,
       importOpen,
+      bomOpen,
       loading,
       loadError,
       history.canUndo,
@@ -1105,6 +1118,7 @@ function InventoryApp() {
         changePasswordOpen ||
         tokenOpen ||
         importOpen ||
+        bomOpen ||
         loading ||
         loadError
       ) {
@@ -1141,6 +1155,7 @@ function InventoryApp() {
     changePasswordOpen,
     tokenOpen,
     importOpen,
+    bomOpen,
     loading,
     loadError,
     stats.empty,
@@ -1172,6 +1187,7 @@ function InventoryApp() {
         changePasswordOpen ||
         tokenOpen ||
         importOpen ||
+        bomOpen ||
         loading ||
         loadError ||
         submitting ||
@@ -1204,6 +1220,7 @@ function InventoryApp() {
     changePasswordOpen,
     tokenOpen,
     importOpen,
+    bomOpen,
     loading,
     loadError,
     submitting,
@@ -1238,7 +1255,8 @@ function InventoryApp() {
     adminOpen ||
     changePasswordOpen ||
     tokenOpen ||
-    importOpen;
+    importOpen ||
+    bomOpen;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
 
@@ -1296,7 +1314,8 @@ function InventoryApp() {
               adminOpen ||
               changePasswordOpen ||
               tokenOpen ||
-              importOpen
+              importOpen ||
+              bomOpen
             }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
@@ -1370,6 +1389,17 @@ function InventoryApp() {
           >
             <UploadIcon size={15} />
             <span className="header-import-label">导入</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost header-bom-btn"
+            onClick={() => setBomOpen(true)}
+            disabled={loading || Boolean(loadError) || !currentSet}
+            aria-label="BOM 扣减库存"
+            title="上传 BOM 文件并按用量扣减库存"
+          >
+            <UploadIcon size={15} />
+            <span className="header-bom-label">BOM</span>
           </button>
           <a
             className="btn btn-ghost header-wiki-btn"
@@ -1465,7 +1495,8 @@ function InventoryApp() {
                 adminOpen ||
                 changePasswordOpen ||
                 tokenOpen ||
-                importOpen
+                importOpen ||
+                bomOpen
               }
               busy={switching}
               onSelect={handleCanvasSelect}
@@ -1556,6 +1587,18 @@ function InventoryApp() {
           categories={categories}
           onClose={() => setImportOpen(false)}
           onImported={handleImported}
+          onToast={showToast}
+        />
+      )}
+
+      {bomOpen && currentSet && (
+        <BomDeductModal
+          setId={currentSet.id}
+          setName={currentSet.name}
+          currentSlots={currentSlots}
+          categories={categories}
+          onClose={() => setBomOpen(false)}
+          onDeducted={handleDeducted}
           onToast={showToast}
         />
       )}

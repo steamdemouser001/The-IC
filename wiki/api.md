@@ -112,6 +112,8 @@ print(slot["name"], slot["quantity"])
 | PUT | `/api/v1/sets/:setId/slots/:position` | 更新已有仓位（完整 payload；冲突时 404） |
 | DELETE | `/api/v1/sets/:setId/slots/:position` | 清空仓位，返回被移除的仓位 |
 | POST | `/api/v1/sets/:setId/slots/:position/move` | 迁移到空仓位，请求体 `{ "to": 目标位置 }` |
+| POST | `/api/v1/bom/preview?setId=1&filename=bom.csv` | 上传 CSV/XLSX 原始字节，预览匹配，不修改库存 |
+| POST | `/api/v1/sets/:setId/bom/commit` | 按仓位批量扣减，整批可撤销 |
 | GET | `/api/v1/sets/:setId/activity?limit=20` | 最近操作记录（最多 50 条） |
 | GET | `/api/v1/sets/:setId/export.csv` | 导出当前存储集 CSV（UTF-8 BOM） |
 | GET | `/api/v1/categories` | 当前账号的元器件类型列表 |
@@ -119,6 +121,20 @@ print(slot["name"], slot["quantity"])
 | POST | `/api/v1/redo` | 重做最近一步被撤销的操作 |
 
 写入类接口返回 `history`（可撤销/重做状态），实际数据可在后续 `bootstrap` 或 `slots` 查询中读取。
+
+### BOM 预览与扣减
+
+两个请求都需要 Bearer Token。预览使用 `Content-Type: application/octet-stream`，直接发送文件内容（最大 5 MB），文件名需 URL 编码。响应含 `summary` 和 `rows`。检查每行的 `status`、`matchPosition`、`candidates` 和 `issues`，确认仓位后再提交 JSON：
+
+```json
+{
+  "rows": [{ "position": 6, "quantity": 2 }],
+  "multiplier": 5,
+  "allowShortage": false
+}
+```
+
+`quantity` 是单板用量（1–99999），`multiplier` 是板数（1–9999，默认 1）。示例扣 10 件，不要提前乘以板数。同一仓位只能出现一次。库存不足默认返回 409，整批不写入；仅 `allowShortage: true` 允许扣至 0。成功响应中的 `deducted` 和 `shortaged` 分别为扣减及不足的仓位数，另含更新后的库存。重复提交会再次扣减。
 
 ## 4. 仓位字段
 

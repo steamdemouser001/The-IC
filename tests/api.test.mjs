@@ -1440,4 +1440,205 @@ test('THE IC 多用户 API', { timeout: 180000 }, async (t) => {
     assert.ok(activity.data.activity.some((item) => item.action === 'import'));
   });
 
+  await t.test('14. BOM 预览匹配、扣减与撤销/重做', async () => {
+    const uploadBom = async (filename, buffer, setId, cookie = ctx.daveCookie) => {
+      const response = await fetch(
+        `${baseUrl}/api/bom/preview?setId=${setId}&filename=${encodeURIComponent(filename)}`,
+        {
+          method: 'POST',
+          headers: {
+            Cookie: cookie,
+            'Content-Type': 'application/octet-stream',
+          },
+          body: buffer,
+        },
+      );
+      const text = await response.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = text;
+      }
+      return { status: response.status, data };
+    };
+
+    // 先给 dave 的仓位准备可扣减的库存
+    const setSlot = async (position, payload) => {
+      let response = await api(`/api/sets/${ctx.daveSetId}/slots/${position}`, {
+        method: 'POST',
+        cookie: ctx.daveCookie,
+        body: payload,
+      });
+      if (response.status === 409) {
+        response = await api(`/api/sets/${ctx.daveSetId}/slots/${position}`, {
+          method: 'PUT',
+          cookie: ctx.daveCookie,
+          body: payload,
+        });
+      }
+      assert.ok(response.status === 200 || response.status === 201, JSON.stringify(response.data));
+    };
+    await setSlot(6, {
+      category: 'resistor',
+      name: '22kΩ',
+      value: '',
+      package: '0603',
+      voltage: '16V',
+      tolerance: '±1%',
+      quantity: 10,
+      status: 'ok',
+      note: '',
+      tags: [],
+    });
+    await setSlot(25, {
+      category: 'capacitor',
+      name: '100nF',
+      value: '',
+      package: '0603',
+      voltage: '16V',
+      tolerance: '±1%',
+      quantity: 3,
+      status: 'ok',
+      note: '',
+      tags: [],
+    });
+
+    const csv = [
+      'Designator,Comment,Footprint,Qty,LCSC Part #',
+      '"R1,R2",22k,0603,2,C25804',
+      '"C1",100nF,0603,5,',
+      '"X1",UnknownPart,0603,2,',
+      '"R9",22k,0603,1,DNP',
+    ].join('\n');
+    const buffer = Buffer.from(csv, 'utf8');
+
+    const unauth = await uploadBom('bom.csv', buffer, ctx.daveSetId, '');
+    assert.equal(unauth.status, 401);
+
+    const preview = await uploadBom('bom.csv', buffer, ctx.daveSetId);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.data.summary.total, 3);
+    assert.equal(preview.data.summary.matched, 2);
+    assert.equal(preview.data.summary.unmatched, 1);
+    assert.equal(preview.data.summary.dnp, 1);
+    const rows = preview.data.rows;
+    const r22k = rows.find((row) => row.comment === '22k');
+    assert.equal(r22k.status, 'matched');
+    assert.equal(r22k.matchPosition, 6);
+    assert.equal(r22k.quantity, 2);
+    assert.equal(r22k.canonical, '22kΩ');
+    const c100n = rows.find((row) => row.comment === '100nF');
+    assert.equal(c100n.matchPosition, 25);
+    assert.equal(c100n.quantity, 5);
+
+    // 已登录用户不能预览他人存储集
+    const crossPreview = await uploadBom('bom.csv', buffer, ctx.aliceSetId);
+    assert.equal(crossPreview.status, 404);
+
+    // 库存不足且未允许时被拦截
+    const blocked = await api(`/api/sets/${ctx.daveSetId}/bom/commit`, {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: {
+        multiplier: 1,
+        rows: [
+          { position: 6, quantity: 2 },
+          { position: 25, quantity: 5 },
+        ],
+      },
+    });
+    assert.equal(blocked.status, 409);
+    assert.ok(blocked.data.error.includes('库存不足'));
+
+    // 字符串不能隐式开启扣至 0
+    const unsafeFlag = await api(`/api/sets/${ctx.daveSetId}/bom/commit`, {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { rows: [{ position: 25, quantity: 5 }], allowShortage: 'false' },
+    });
+    assert.equal(unsafeFlag.status, 400);
+
+    const commit = await api(`/api/sets/${ctx.daveSetId}/bom/commit`, {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: {
+        multiplier: 2,
+        allowShortage: true,
+        rows: [
+          { position: 6, quantity: 2 },
+          { position: 25, quantity: 5 },
+        ],
+      },
+    });
+    assert.equal(commit.status, 200);
+    assert.equal(commit.data.deducted, 2);
+    assert.equal(commit.data.shortaged, 1);
+    assert.equal(commit.data.history.undoLabel, 'BOM 扣减 2 项 ×2');
+    const afterSlots = commit.data.slotsBySet[String(ctx.daveSetId)];
+    assert.equal(afterSlots.find((slot) => slot.position === 6).quantity, 6);
+    assert.equal(afterSlots.find((slot) => slot.position === 6).status, 'ok');
+    assert.equal(afterSlots.find((slot) => slot.position === 25).quantity, 0);
+    assert.equal(afterSlots.find((slot) => slot.position === 25).status, 'out');
+
+    const undo = await api('/api/undo', { method: 'POST', cookie: ctx.daveCookie });
+    assert.equal(undo.status, 200);
+    assert.equal(undo.data.kind, 'slot.bom');
+    const afterUndo = undo.data.slotsBySet[String(ctx.daveSetId)];
+    assert.equal(afterUndo.find((slot) => slot.position === 6).quantity, 10);
+    assert.equal(afterUndo.find((slot) => slot.position === 25).quantity, 3);
+    assert.equal(afterUndo.find((slot) => slot.position === 25).status, 'ok');
+
+    const redo = await api('/api/redo', { method: 'POST', cookie: ctx.daveCookie });
+    assert.equal(redo.status, 200);
+    const afterRedo = redo.data.slotsBySet[String(ctx.daveSetId)];
+    assert.equal(afterRedo.find((slot) => slot.position === 6).quantity, 6);
+    assert.equal(afterRedo.find((slot) => slot.position === 25).quantity, 0);
+
+    // 外部 API：使用 API Token 调用 /api/v1/bom/preview
+    const tokenCreate = await api('/api/auth/tokens', {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { name: 'bom-test' },
+    });
+    assert.equal(tokenCreate.status, 201);
+    const token = tokenCreate.data.token;
+    const v1Preview = await fetch(
+      `${baseUrl}/api/v1/bom/preview?setId=${ctx.daveSetId}&filename=bom.csv`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/octet-stream',
+        },
+        body: buffer,
+      },
+    );
+    assert.equal(v1Preview.status, 200);
+    const v1Data = await v1Preview.json();
+    assert.equal(v1Data.summary.matched, 2);
+
+    const v1Commit = await api(`/api/v1/sets/${ctx.daveSetId}/bom/commit`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: { rows: [{ position: 6, quantity: 1 }] },
+    });
+    assert.equal(v1Commit.status, 200);
+    assert.equal(v1Commit.data.slotsBySet[ctx.daveSetId].find((slot) => slot.position === 6).quantity, 5);
+
+    // 跨用户访问被拒绝
+    const crossCommit = await api(`/api/sets/${ctx.aliceSetId}/bom/commit`, {
+      method: 'POST',
+      cookie: ctx.daveCookie,
+      body: { rows: [{ position: 6, quantity: 1 }] },
+    });
+    assert.equal(crossCommit.status, 404);
+
+    const activity = await api(`/api/sets/${ctx.daveSetId}/activity?limit=20`, {
+      cookie: ctx.daveCookie,
+    });
+    assert.equal(activity.status, 200);
+    assert.ok(activity.data.activity.some((item) => item.action === 'bom'));
+  });
+
 });
