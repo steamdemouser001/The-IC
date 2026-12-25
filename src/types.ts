@@ -123,3 +123,66 @@ export interface SearchCommitTarget {
   setId: number;
   slot: Slot;
 }
+
+/* ------------------------------- BOM 扣减 ------------------------------- */
+
+export type BomRowStatus = 'matched' | 'ambiguous' | 'unmatched' | 'invalid';
+
+export interface BomCandidate {
+  position: number;
+  name: string;
+  category: string | null;
+  package: string;
+  voltage: string;
+  tolerance: string;
+  quantity: number;
+  status: SlotStatus;
+  score: number;
+  reasons: string[];
+}
+
+export interface BomPreviewRow {
+  key: string;
+  sourceRow: number;
+  sourceRows: number[];
+  designators: string;
+  comment: string;
+  value: string;
+  footprint: string;
+  quantity: number;
+  mpn: string;
+  lcsc: string;
+  description: string;
+  canonical: string;
+  issues: string[];
+  status: BomRowStatus;
+  matchPosition: number | null;
+  candidates: BomCandidate[];
+}
+
+export interface BomPreviewSummary {
+  total: number;
+  matched: number;
+  ambiguous: number;
+  unmatched: number;
+  invalid: number;
+  dnp: number;
+}
+
+export interface BomPreviewResponse {
+  fileName: string;
+  format: 'bom';
+  rows: BomPreviewRow[];
+  summary: BomPreviewSummary;
+}
+
+export interface BomCommitRow {
+  position: number;
+  quantity: number;
+}
+
+export interface BomCommitResponse extends BootstrapData {
+  deducted: number;
+  shortaged: number;
+  activeSetId: number | null;
+}

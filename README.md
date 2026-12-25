@@ -44,6 +44,7 @@
 
 ## 功能
 
+- **BOM 扣减**：选择存储集后，从顶栏上传 `.csv` 或 `.xlsx`（最大 5 MB）。系统在名称、参数/型号、备注和标签中查找 Part Number、MPN、LCSC 编号或元件名称，并参考数值与封装。核对仓位和单板用量，设置板数后确认扣减。库存不足默认拦截整批；可选择扣至 0 并标记缺货。整批可一步撤销或重做。
 - **可缩放画布**：滚轮 / 触控板缩放（以指针为锚点）、拖拽平移、`+` / `-` / `0` / `1` 快捷键，以及浮动缩放条（缩小、百分比、放大、适应）。
 - **固定字号 + 四级信息密度**（随缩放自动切换）：
   - `< 60%`：类别图标 + 状态色 + 仓位号（`< 46%` 时隐藏数量角标）
@@ -184,6 +185,8 @@ the-ic/
 | GET / POST | `/api/sets` | 存储集列表（含占用数）/ 新建存储集 `{ name, note }` |
 | PATCH / DELETE | `/api/sets/:setId` | 重命名或修改备注 / 删除空存储集 |
 | POST | `/api/sets/:setId/move` | 调换顺序 `{ direction: "up" \| "down" }` |
+| POST | `/api/bom/preview?setId=1&filename=bom.csv` | 发送文件原始字节（`application/octet-stream`），返回预览行与匹配统计，不修改库存 |
+| POST | `/api/sets/:setId/bom/commit` | `{ "rows": [{ "position": 6, "quantity": 2 }], "multiplier": 5, "allowShortage": false }`；quantity 为单板用量，同一仓位只能提交一次 |
 | POST | `/api/undo` / `/api/redo` | 撤销 / 重做最近一步操作 |
 | GET | `/api/sets/:setId/slots` | 某存储集的 100 个仓位 |
 | POST / PUT / DELETE | `/api/sets/:setId/slots/:position` | 入库 / 更新 / 清空仓位 |

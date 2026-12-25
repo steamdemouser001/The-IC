@@ -8,6 +8,7 @@ import {
   createCategory,
   createSet,
   createSlot,
+  deductBom,
   deleteCategory,
   deleteSet,
   deleteSlot,
@@ -28,6 +29,7 @@ import {
   updateSlot,
   dbPath,
 } from './db.mjs';
+import { BomInputError, parseBomBuffer } from './bom.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, '../dist');
@@ -172,6 +174,43 @@ app.post('/api/undo', (_req, res) => {
 
 app.post('/api/redo', (_req, res) => {
   res.json(redoLast());
+});
+
+/* ------------------------------- BOM 扣减 ------------------------------- */
+
+app.post(
+  '/api/bom/preview',
+  express.raw({ type: () => true, limit: '5mb' }),
+  (req, res) => {
+    const setId = parseSetId(req.query.setId);
+    const rawName = typeof req.query.filename === 'string' ? req.query.filename : '';
+    if (!rawName || rawName.length > 200) {
+      throw new HttpError(400, '请提供有效的文件名（filename 参数）');
+    }
+    if (!Buffer.isBuffer(req.body)) {
+      throw new HttpError(400, '请上传 .xlsx 或 .csv 格式的 BOM 文件');
+    }
+    const { slots } = listSlots(setId);
+    try {
+      res.json(
+        parseBomBuffer({
+          fileName: path.basename(rawName),
+          buffer: req.body,
+          slots,
+        }),
+      );
+    } catch (error) {
+      if (error instanceof BomInputError) {
+        throw new HttpError(400, error.message);
+      }
+      throw error;
+    }
+  },
+);
+
+app.post('/api/sets/:setId/bom/commit', (req, res) => {
+  const setId = parseSetId(req.params.setId);
+  res.json(deductBom(setId, req.body ?? {}));
 });
 
 /* ------------------------------- 仓位 ------------------------------- */

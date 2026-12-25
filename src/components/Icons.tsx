@@ -311,3 +311,21 @@ export function SlidersIcon({ size = 16, className }: IconProps) {
     </svg>
   );
 }
+
+export function UploadIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M12 15.5V4M7.5 8.5L12 4l4.5 4.5M4 20h16" />
+    </svg>
+  );
+}
+
+export function AlertIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg {...svgProps(size, className)}>
+      <path d="M12 4.2L21 19.5H3L12 4.2z" />
+      <path d="M12 10v4.2" />
+      <circle cx="12" cy="16.9" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}

@@ -3,10 +3,10 @@ import './styles.css';
 import { ApiError, api } from './api';
 import type {
   ActivityItem,
+  BomCommitResponse,
   BootstrapData,
   CategoryDef,
   FieldOptions,
-  HistoryActionResponse,
   HistoryState,
   InventoryStats,
   OptionField,
@@ -30,6 +30,7 @@ import {
   slotToPayload,
   suggestSetName,
 } from './lib/format';
+import { BomDeductModal } from './components/BomDeductModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { EditSlotModal } from './components/EditSlotModal';
 import { GridCanvas, type CanvasHandle } from './components/GridCanvas';
@@ -46,6 +47,7 @@ import {
   PlusIcon,
   RedoIcon,
   UndoIcon,
+  UploadIcon,
 } from './components/Icons';
 
 const ACTIVE_SET_KEY = 'the-ic.activeSetId';
@@ -129,6 +131,7 @@ export default function App() {
   const [slotsBySet, setSlotsBySet] = useState<Record<number, Slot[]>>({});
   const [categories, setCategories] = useState<CategoryDef[]>(BUILTIN_CATEGORIES);
   const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
+  const [bomOpen, setBomOpen] = useState(false);
   const [currentSetId, setCurrentSetId] = useState<number | null>(null);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [activityVersion, setActivityVersion] = useState(0);
@@ -778,45 +781,56 @@ export default function App() {
 
   /* ----------------------------- 操作回撤 ----------------------------- */
 
-  const applyRestoredState = useCallback((payload: HistoryActionResponse) => {
-    const normalized = normalizeSlotsBySet(payload.slotsBySet);
-    const sorted = sortSets(payload.sets);
-    if (sorted.length === 0) return;
+  const applyRestoredState = useCallback(
+    (payload: BootstrapData & { activeSetId: number | null }) => {
+      const normalized = normalizeSlotsBySet(payload.slotsBySet);
+      const sorted = sortSets(payload.sets);
+      if (sorted.length === 0) return;
 
-    const previousSetId = currentSetIdRef.current;
-    const preferredSetId = payload.activeSetId;
-    const targetSet =
-      (preferredSetId !== null
-        ? sorted.find((set) => set.id === preferredSetId)
-        : undefined) ??
-      (previousSetId !== null ? sorted.find((set) => set.id === previousSetId) : undefined) ??
-      sorted[0];
-    const setChanged = targetSet.id !== previousSetId;
+      const previousSetId = currentSetIdRef.current;
+      const preferredSetId = payload.activeSetId;
+      const targetSet =
+        (preferredSetId !== null
+          ? sorted.find((set) => set.id === preferredSetId)
+          : undefined) ??
+        (previousSetId !== null ? sorted.find((set) => set.id === previousSetId) : undefined) ??
+        sorted[0];
+      const setChanged = targetSet.id !== previousSetId;
 
-    setsRef.current = sorted;
-    currentSetIdRef.current = targetSet.id;
-    setSets(sorted);
-    setSlotsBySet(normalized);
-    if (payload.categories) setCategories(normalizeCategories(payload.categories));
-    setHistory(payload.history ?? EMPTY_HISTORY);
-    setCurrentSetId(targetSet.id);
-    setEditModal(null);
-    setMoveModal(null);
-    setFormError(null);
-    setPreviewPos(null);
-    if (setChanged) {
-      setSelectedPos(null);
-      setStatusFilter('all');
-      setActivity([]);
-      canvasRef.current?.fit(false);
-    }
-    try {
-      window.localStorage.setItem(ACTIVE_SET_KEY, String(targetSet.id));
-    } catch {
-      /* ignore */
-    }
-    setActivityVersion((value) => value + 1);
-  }, []);
+      setsRef.current = sorted;
+      currentSetIdRef.current = targetSet.id;
+      setSets(sorted);
+      setSlotsBySet(normalized);
+      if (payload.categories) setCategories(normalizeCategories(payload.categories));
+      setHistory(payload.history ?? EMPTY_HISTORY);
+      setCurrentSetId(targetSet.id);
+      setEditModal(null);
+      setMoveModal(null);
+      setFormError(null);
+      setPreviewPos(null);
+      if (setChanged) {
+        setSelectedPos(null);
+        setStatusFilter('all');
+        setActivity([]);
+        canvasRef.current?.fit(false);
+      }
+      try {
+        window.localStorage.setItem(ACTIVE_SET_KEY, String(targetSet.id));
+      } catch {
+        /* ignore */
+      }
+      setActivityVersion((value) => value + 1);
+    },
+    [],
+  );
+
+  const handleDeducted = useCallback(
+    (payload: BomCommitResponse) => {
+      applyRestoredState(payload);
+      setBomOpen(false);
+    },
+    [applyRestoredState],
+  );
 
   const runHistory = useCallback(
     async (action: 'undo' | 'redo') => {
@@ -828,6 +842,7 @@ export default function App() {
         quickAdd ||
         setDialog ||
         categoryManagerOpen ||
+        bomOpen ||
         loading ||
         loadError
       ) {
@@ -857,6 +872,7 @@ export default function App() {
       quickAdd,
       setDialog,
       categoryManagerOpen,
+      bomOpen,
       loading,
       loadError,
       history.canUndo,
@@ -921,7 +937,7 @@ export default function App() {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (quickAdd || editModal || moveModal || setDialog || categoryManagerOpen || loading || loadError) return;
+      if (quickAdd || editModal || moveModal || setDialog || categoryManagerOpen || bomOpen || loading || loadError) return;
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -943,7 +959,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
+  }, [quickAdd, editModal, moveModal, setDialog, categoryManagerOpen, bomOpen, loading, loadError, stats.empty, openQuickAdd, showToast]);
 
   useEffect(() => {
     if (!(typeof window !== 'undefined')) return;
@@ -965,6 +981,7 @@ export default function App() {
         moveModal ||
         setDialog ||
         categoryManagerOpen ||
+        bomOpen ||
         loading ||
         loadError ||
         submitting ||
@@ -993,6 +1010,7 @@ export default function App() {
     moveModal,
     setDialog,
     categoryManagerOpen,
+    bomOpen,
     loading,
     loadError,
     submitting,
@@ -1023,7 +1041,8 @@ export default function App() {
     editModal !== null ||
     moveModal !== null ||
     setDialog !== null ||
-    categoryManagerOpen;
+    categoryManagerOpen ||
+    bomOpen;
   const undoDisabled = historyLocked || !history.canUndo;
   const redoDisabled = historyLocked || !history.canRedo;
 
@@ -1065,7 +1084,8 @@ export default function App() {
               editModal !== null ||
               moveModal !== null ||
               setDialog !== null ||
-              categoryManagerOpen
+              categoryManagerOpen ||
+              bomOpen
             }
             onPreview={handleSearchPreview}
             onCommit={handleSearchCommit}
@@ -1131,6 +1151,17 @@ export default function App() {
           </button>
           <button
             type="button"
+            className="btn btn-ghost header-bom-btn"
+            onClick={() => setBomOpen(true)}
+            disabled={loading || Boolean(loadError) || !currentSet}
+            aria-label="BOM 扣减库存"
+            title="上传 BOM 文件并按用量扣减库存"
+          >
+            <UploadIcon size={15} />
+            <span className="header-bom-label">BOM 扣减</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-ghost icon-btn header-panel-toggle"
             onClick={togglePanel}
             aria-label="打开或关闭仓位面板"
@@ -1191,7 +1222,8 @@ export default function App() {
                 editModal !== null ||
                 moveModal !== null ||
                 setDialog !== null ||
-                categoryManagerOpen
+                categoryManagerOpen ||
+                bomOpen
               }
               busy={switching}
               onSelect={handleCanvasSelect}
@@ -1271,6 +1303,18 @@ export default function App() {
           onUpdateIcon={handleUpdateCategoryIcon}
           onDelete={handleDeleteCategory}
           onClose={closeCategoryManager}
+        />
+      )}
+
+      {bomOpen && currentSet && (
+        <BomDeductModal
+          setId={currentSet.id}
+          setName={currentSet.name}
+          currentSlots={currentSlots}
+          categories={categories}
+          onClose={() => setBomOpen(false)}
+          onDeducted={handleDeducted}
+          onToast={showToast}
         />
       )}
 
